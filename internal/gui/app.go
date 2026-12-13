@@ -3,11 +3,13 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -24,39 +26,75 @@ type connection struct {
 	bridge *hid.Bridge
 	err    error
 }
+
 type app struct {
-	cfg, draft      settings.Settings
-	win             *mygo.Window
-	theme           *ui.Theme
-	feed            *capture.Feed
-	cancel          context.CancelFunc
-	opening         chan connection
-	videoDone       chan struct{}
-	bridge          *hid.Bridge
-	input           input
-	preview         preview
-	panel           bool
-	devices, ports  []string
-	size, rate      string
-	notice, metrics string
-	lastTick        time.Time
-	views           int
-	bench           *measurement
+	cfg, draft        settings.Settings
+	win               *mygo.Window
+	theme             *ui.Theme
+	feed              *capture.Feed
+	cancel            context.CancelFunc
+	opening           chan connection
+	videoDone         chan struct{}
+	bridge            *hid.Bridge
+	input             input
+	preview           preview
+	panel             bool
+	devices, ports    []string
+	formats           map[string][]string
+	modes             []capture.Mode
+	size, rate, limit string
+	refresh           atomic.Bool
+	notice, metrics   string
+	lastTick          time.Time
+	retryAt           time.Time
+	views             int
+	bench             *measurement
+	timed             bool
 }
 
 func (a *app) startVideo() {
 	a.stopVideo()
 	a.feed = &capture.Feed{}
+	a.views = 0
+	a.metrics = ""
+	a.lastTick = time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	a.videoDone = make(chan struct{})
 	a.preview.viewport.Active, _ = a.cfg.Active()
 	a.preview.viewport.Mode = a.cfg.Fit
+	a.refresh.Store(true)
 	go func(feed *capture.Feed, cfg settings.Settings, done chan struct{}) {
 		defer close(done)
-		feed.Run(ctx, cfg.Video, !cfg.Continuous, a.win.Invalidate)
+		if cfg.PreviewFPS == 0 {
+			feed.Run(ctx, cfg.Video, !cfg.Continuous, a.win.Invalidate)
+			return
+		}
+		// Coalesce notifications separately from capture: the GUI consumes the
+		// newest frame at each tick, without building a backlog of redraw requests.
+		var dirty atomic.Bool
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			t := time.NewTicker(time.Second / time.Duration(cfg.PreviewFPS))
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if dirty.Swap(false) {
+						a.refresh.Store(true)
+						a.win.Invalidate()
+					}
+				}
+			}
+		}()
+		feed.Run(ctx, cfg.Video, !cfg.Continuous, func() { dirty.Store(true) })
+		<-finished
 	}(a.feed, a.cfg, a.videoDone)
 }
+
 func (a *app) stopVideo() {
 	a.input.release()
 	if a.cancel != nil {
@@ -66,6 +104,7 @@ func (a *app) stopVideo() {
 	}
 	a.preview.clear()
 }
+
 func (a *app) disconnect() {
 	a.input.release()
 	if a.input.session != nil {
@@ -77,11 +116,13 @@ func (a *app) disconnect() {
 		a.bridge = nil
 	}
 }
+
 func (a *app) connect() {
 	if a.opening != nil {
 		return
 	}
 	a.disconnect()
+	a.retryAt = time.Time{}
 	if a.cfg.Port == "off" || a.cfg.Port == "" {
 		return
 	}
@@ -91,6 +132,7 @@ func (a *app) connect() {
 		ch <- connection{b, err}
 	}(a.cfg.Port, a.opening)
 }
+
 func (a *app) shutdown() {
 	a.disconnect()
 	a.stopVideo()
@@ -100,24 +142,36 @@ func (a *app) shutdown() {
 		}
 	}
 }
+
 func (a *app) state() kvm.State {
 	if a.input.session == nil {
 		return kvm.State{}
 	}
 	return a.input.session.State()
 }
+
 func (a *app) poll() {
 	select {
 	case res := <-a.opening:
 		a.opening = nil
 		if res.err != nil {
 			a.notice = res.err.Error()
+			if errors.Is(res.err, os.ErrNotExist) {
+				a.retryAt = time.Now().Add(3 * time.Second)
+			}
 		} else {
 			a.bridge = res.bridge
 			a.input.session = kvm.NewSession(res.bridge)
 			a.notice = ""
 		}
 	default:
+	}
+	// A failed transaction closes the transport. Re-handshake without
+	// replaying input or granting the replacement connection a lease.
+	if !a.timed && !a.panel && a.opening == nil {
+		if errors.Is(a.state().Err, os.ErrClosed) || (!a.retryAt.IsZero() && time.Now().After(a.retryAt)) {
+			a.connect()
+		}
 	}
 	s, e := a.feed.Status()
 	if a.input.lease != 0 && (e != nil || time.Since(s.Last) > 500*time.Millisecond || !a.input.session.Heartbeat(a.input.lease)) {
@@ -132,6 +186,9 @@ func (a *app) poll() {
 }
 
 func (a *app) image() {
+	if a.cfg.PreviewFPS > 0 && !a.refresh.Swap(false) {
+		return
+	}
 	f, v := a.feed.Latest(a.preview.version)
 	if f == nil {
 		return
@@ -149,6 +206,7 @@ func (a *app) image() {
 		a.bench.record(a.preview.latency)
 	}
 }
+
 func (a *app) snapshot() {
 	f, _ := a.feed.Latest(0)
 	if f == nil {
@@ -181,7 +239,16 @@ func (a *app) edit() {
 	a.panel = true
 	a.draft = a.cfg
 	a.devices = []string{a.cfg.Video.Device}
+	a.formats = map[string][]string{}
 	for _, d := range capture.Devices() {
+		for _, f := range d.Formats {
+			if f == "MJPG" || f == "YUYV" {
+				a.formats[d.Path] = append(a.formats[d.Path], f)
+			}
+		}
+		if len(a.formats[d.Path]) == 0 {
+			continue
+		}
 		if !slices.Contains(a.devices, d.Path) {
 			a.devices = append(a.devices, d.Path)
 		}
@@ -193,14 +260,24 @@ func (a *app) edit() {
 	}
 	a.size = fmt.Sprintf("%dx%d", a.cfg.Video.Width, a.cfg.Video.Height)
 	a.rate = fmt.Sprint(a.cfg.Video.FPS)
+	a.limit = fmt.Sprint(a.cfg.PreviewFPS)
+	a.modes = capture.Modes(a.cfg.Video.Device, a.cfg.Video.Format)
 }
+
 func (a *app) apply() {
 	cfg := a.draft
+	if a.win != nil {
+		cfg.WindowWidth, cfg.WindowHeight = a.win.Size()
+	}
 	if _, e := fmt.Sscanf(a.size, "%dx%d", &cfg.Video.Width, &cfg.Video.Height); e != nil {
 		a.notice = e.Error()
 		return
 	}
 	if _, e := fmt.Sscan(a.rate, &cfg.Video.FPS); e != nil {
+		a.notice = e.Error()
+		return
+	}
+	if _, e := fmt.Sscan(a.limit, &cfg.PreviewFPS); e != nil {
 		a.notice = e.Error()
 		return
 	}
@@ -227,25 +304,29 @@ func cpu() float64 {
 	unix.Getrusage(unix.RUSAGE_SELF, &u)
 	return float64(u.Utime.Nano()+u.Stime.Nano()) / 1e9
 }
+
 func (m *measurement) record(d time.Duration) { m.times = append(m.times, d) }
 func (m *measurement) report(s capture.Stats) {
 	elapsed := time.Since(m.start).Seconds()
-	var p95 time.Duration
+	var p95, p99 time.Duration
+	var u unix.Rusage
+	unix.Getrusage(unix.RUSAGE_SELF, &u)
 	if len(m.times) > 0 {
 		slices.Sort(m.times)
 		p95 = m.times[(len(m.times)*95-1)/100]
+		p99 = m.times[(len(m.times)*99-1)/100]
 	}
-	fmt.Printf("seconds=%.2f capture=%.2f updates=%.2f p95=%v cpu=%.2f%% skipped_total=%d gaps_total=%d\n", elapsed, (float64(s.Frames)-float64(m.frames))/elapsed, float64(len(m.times))/elapsed, p95, (cpu()-m.cpu)*100/elapsed, s.Skipped, s.Gaps)
+	fmt.Printf("seconds=%.2f capture=%.2f updates=%.2f p95=%v p99=%v peak_rss=%.1fMiB cpu=%.2f%% skipped_total=%d gaps_total=%d\n", elapsed, (float64(s.Frames)-float64(m.frames))/elapsed, float64(len(m.times))/elapsed, p95, p99, float64(u.Maxrss)/1024, (cpu()-m.cpu)*100/elapsed, s.Skipped, s.Gaps)
 }
 
 // Run's timed mode only measures preview. No serial device is opened.
 func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) error {
-	a := &app{cfg: cfg, theme: ui.DarkTheme(), lastTick: time.Now()}
+	a := &app{cfg: cfg, timed: duration > 0, theme: ui.DarkTheme(), lastTick: time.Now()}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	var failed bool
+	failed := duration > 0
 	mygo.App.WhenReady(func() {
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "KVM Hub", Width: 1280, Height: 824, MinWidth: 880, MinHeight: 480, Content: ui.View(a.view)})
+		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "KVM Hub", Width: cfg.WindowWidth, Height: cfg.WindowHeight, MinWidth: 880, MinHeight: 480, Content: ui.View(a.view)})
 		a.win.OnBlur(a.input.release)
 		a.win.OnMinimize(a.input.release)
 		a.win.OnHide(a.input.release)
@@ -279,8 +360,9 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) err
 							a.bench = &measurement{start: time.Now(), cpu: cpu(), frames: s.Frames}
 						} else if a.bench != nil && time.Since(a.bench.start) >= duration {
 							s, e := a.feed.Status()
+							fmt.Printf("mode=%s continuous=%t limit=%d viewport=%.0fx%.0f scale=%.2f ", a.preview.mode, cfg.Continuous, cfg.PreviewFPS, a.preview.viewport.W, a.preview.viewport.H, a.preview.viewport.Scale)
 							a.bench.report(s)
-							failed = e != nil || s.Frames <= a.bench.frames
+							failed = e != nil || s.Frames <= a.bench.frames || a.preview.frames == 0 || cfg.Continuous && len(a.bench.times) == 0
 							cancel()
 						}
 					})

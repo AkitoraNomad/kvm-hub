@@ -2,8 +2,12 @@ package gui
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui"
+	"slices"
 	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"kvm-hub/internal/capture"
 )
 
 var (
@@ -16,12 +20,20 @@ var (
 func label(c *ui.Context, text string) ui.Element {
 	return ui.Text(c, text).FontSize(12).TextColor(muted).MaxLines(1)
 }
+
 func bar(c *ui.Context) ui.Element {
 	return ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Padding(10, 16).Background(panel)
 }
+
 func (a *app) view(c *ui.Context) {
 	c.SetTheme(a.theme)
 	s, err := a.feed.Status()
+	if err != nil && a.preview.bitmap != nil {
+		a.preview.clear()
+		a.views = 0
+		a.preview.viewport.Active, _ = a.cfg.Active()
+		a.preview.viewport.Mode = a.cfg.Fit
+	}
 	if c.WindowHidden() || err != nil {
 		a.input.release()
 	} else {
@@ -42,12 +54,15 @@ func (a *app) view(c *ui.Context) {
 				label(c, "等待视频")
 			}
 			ui.Spacer(c)
-			if ui.Button(c, "设备与显示").Disabled(a.opening != nil).Clicked() {
+			if ui.Button(c, "设备与显示").Disabled(a.timed || a.opening != nil).Clicked() {
 				if a.panel {
 					a.panel = false
 				} else {
 					a.edit()
 				}
+			}
+			if ui.Button(c, "校准").Selected(a.preview.grid).Disabled(!online).KeepFocus().Clicked() {
+				a.preview.grid = !a.preview.grid
 			}
 			if ui.Button(c, "截图").Disabled(!online).KeepFocus().Clicked() {
 				a.snapshot()
@@ -72,9 +87,9 @@ func (a *app) view(c *ui.Context) {
 		if a.input.lease != 0 {
 			bar(c).Children(func() {
 				ui.Text(c, "正在控制").TextColor(mint).Bold()
-				for _, k := range []struct{ label, cmd string }{{"Ctrl Alt Del", "KEY CTRL ALT DELETE"}, {"Alt Tab", "KEY ALT TAB"}, {"Super", "KEY GUI"}, {"Alt F4", "KEY ALT F4"}, {"PrtSc", "KEY PRINTSCREEN"}, {"F10", "KEY F10"}} {
+				for _, k := range []struct{ label, cmd string }{{"Ctrl Alt Del", "CTRL ALT DELETE"}, {"Alt Tab", "ALT TAB"}, {"Super", "GUI"}, {"Alt F4", "ALT F4"}, {"PrtSc", "PRINTSCREEN"}, {"F10", "F10"}} {
 					if ui.Button(c, k.label).KeepFocus().Clicked() {
-						a.input.send(k.cmd)
+						a.input.check(a.input.session.Chord(a.input.lease, k.cmd))
 					}
 				}
 				ui.Spacer(c)
@@ -132,14 +147,46 @@ func (a *app) view(c *ui.Context) {
 		})
 	})
 }
+
 func (a *app) settings(c *ui.Context) {
 	d := &a.draft
 	bar(c).Wrap().Children(func() {
 		label(c, "视频")
-		ui.Select(c, &d.Video.Device, a.devices).Width(146)
-		ui.Select(c, &a.size, []string{"1920x1080", "1600x1200", "1360x768", "1280x720", "640x480"}).Width(124)
-		ui.Select(c, &a.rate, []string{"60", "50", "30", "20", "10"}).Width(78)
-		ui.Select(c, &d.Video.Format, []string{"YUYV", "MJPG"}).Width(92)
+		changed := ui.Select(c, &d.Video.Device, a.devices).Width(146).Changed()
+		formats := a.formats[d.Video.Device]
+		if len(formats) == 0 {
+			formats = []string{"YUYV", "MJPG"}
+		}
+		if !slices.Contains(formats, d.Video.Format) {
+			d.Video.Format = formats[0]
+			changed = true
+		}
+		if ui.Select(c, &d.Video.Format, formats).Width(92).Changed() || changed {
+			a.modes = capture.Modes(d.Video.Device, d.Video.Format)
+		}
+		var sizes, rates []string
+		for _, m := range a.modes {
+			sizes = append(sizes, m.Size)
+		}
+		if len(sizes) == 0 {
+			sizes = []string{a.size}
+		} else if !slices.Contains(sizes, a.size) {
+			a.size = sizes[0]
+		}
+		ui.Select(c, &a.size, sizes).Width(132)
+		for _, m := range a.modes {
+			if m.Size == a.size {
+				rates = m.Rates
+				break
+			}
+		}
+		if len(rates) == 0 {
+			rates = []string{"60", "50", "30", "20", "10"}
+		}
+		if !slices.Contains(rates, a.rate) {
+			a.rate = rates[0]
+		}
+		ui.Select(c, &a.rate, rates).Width(78)
 		label(c, "串口")
 		ui.Select(c, &d.Port, a.ports).Width(180)
 	})
@@ -151,6 +198,8 @@ func (a *app) settings(c *ui.Context) {
 		ui.Select(c, &d.Video.Matrix, []string{"auto", "601", "709"}).Width(86)
 		label(c, "范围")
 		ui.Select(c, &d.Video.Range, []string{"auto", "limited", "full"}).Width(95)
+		label(c, "预览上限 (0 不限)")
+		ui.Select(c, &a.limit, []string{"0", "60", "50", "30", "24", "15"}).Width(74)
 		ui.Checkbox(c, &d.Continuous, "连续更新")
 	})
 	bar(c).Wrap().Children(func() {

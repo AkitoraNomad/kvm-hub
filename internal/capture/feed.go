@@ -7,6 +7,16 @@ import (
 	"time"
 )
 
+// Source is the capture worker's sole device dependency. Next transfers
+// one frame reference. Close must not invalidate outstanding references.
+type Source interface {
+	Next(context.Context) (*Frame, error)
+	InvalidFrames() uint64
+	Close()
+}
+
+type Opener func(Config) (Source, error)
+
 type Stats struct {
 	Format
 	Frames, Skipped, Invalid, Gaps, Repeated, Backwards uint64
@@ -32,6 +42,7 @@ func (s *Stats) Observe(f *Frame) {
 	s.Format, s.Last, s.LastDriverNS, s.LastSequence = f.Format, f.At, f.DriverNS, f.Sequence
 	s.Frames++
 }
+
 func (s Stats) Rates() (float64, float64) {
 	var fps, driver float64
 	if s.Last.After(s.First) {
@@ -46,6 +57,7 @@ func (s Stats) Rates() (float64, float64) {
 // Feed keeps only the most recent changed frame. A slow client should Clone
 // then Release before performing work. notify must not block.
 type Feed struct {
+	Open    Opener // optional, defaults to V4L2
 	mu      sync.Mutex
 	current *Frame
 	version uint64
@@ -62,6 +74,7 @@ func (s *Feed) Latest(after uint64) (*Frame, uint64) {
 	}
 	return s.current.Retain(), s.version
 }
+
 func (s *Feed) replace(f *Frame, e error) {
 	s.mu.Lock()
 	old := s.current
@@ -72,13 +85,18 @@ func (s *Feed) replace(f *Frame, e error) {
 		old.Release()
 	}
 }
+
 func (s *Feed) Run(ctx context.Context, cfg Config, dedup bool, notify func()) {
 	defer s.replace(nil, nil)
+	open := s.Open
+	if open == nil {
+		open = func(c Config) (Source, error) { return Open(c) }
+	}
 	for gen := uint64(1); ctx.Err() == nil; gen++ {
-		cam, e := Open(cfg)
+		cam, e := open(cfg)
 		if e == nil {
 			s.mu.Lock()
-			s.stats = Stats{Format: cam.Format}
+			s.stats = Stats{}
 			s.mu.Unlock()
 			e = s.read(ctx, cam, gen, dedup, notify)
 			cam.Close()
@@ -95,7 +113,8 @@ func (s *Feed) Run(ctx context.Context, cfg Config, dedup bool, notify func()) {
 		}
 	}
 }
-func (s *Feed) read(ctx context.Context, c *Camera, gen uint64, dedup bool, notify func()) error {
+
+func (s *Feed) read(ctx context.Context, c Source, gen uint64, dedup bool, notify func()) error {
 	for {
 		f, e := c.Next(ctx)
 		if e != nil {
@@ -106,7 +125,7 @@ func (s *Feed) read(ctx context.Context, c *Camera, gen uint64, dedup bool, noti
 		same := dedup && s.current != nil && bytes.Equal(s.current.Data, f.Data)
 		s.mu.Lock()
 		s.stats.Observe(f)
-		s.stats.Invalid = c.Invalid
+		s.stats.Invalid = c.InvalidFrames()
 		if same {
 			s.stats.Skipped++
 		}

@@ -40,6 +40,7 @@ func NewSession(d hid.Device) *Session {
 	go s.run()
 	return s
 }
+
 func (s *Session) State() State { s.mu.Lock(); defer s.mu.Unlock(); return s.state }
 func (s *Session) Acquire(owner string) (Lease, error) {
 	s.mu.Lock()
@@ -53,9 +54,11 @@ func (s *Session) Acquire(owner string) (Lease, error) {
 	s.expiry = time.Now().Add(ttl)
 	return s.next, nil
 }
+
 func (s *Session) alive(id Lease) bool {
 	return id != 0 && s.state.Lease == id && time.Now().Before(s.expiry)
 }
+
 func (s *Session) Heartbeat(id Lease) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -65,18 +68,21 @@ func (s *Session) Heartbeat(id Lease) bool {
 	s.expiry = time.Now().Add(ttl)
 	return true
 }
+
 func (s *Session) signal() {
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
 }
+
 func (s *Session) revoke() {
 	s.queue = nil
 	s.state.Lease, s.state.Owner = 0, ""
 	s.releasing = true
 	s.signal()
 }
+
 func (s *Session) Release() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,6 +90,7 @@ func (s *Session) Release() {
 		s.revoke()
 	}
 }
+
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.state.Lease != 0 {
@@ -94,6 +101,7 @@ func (s *Session) Close() {
 	s.mu.Unlock()
 	<-s.done
 }
+
 func (s *Session) Send(id Lease, cmds ...string) error {
 	for _, cmd := range cmds {
 		if err := hid.Validate(cmd); err != nil {
@@ -164,7 +172,9 @@ func (s *Session) run() {
 		case "STATUS":
 			st, err = hid.ReadStatus(s.dev)
 			refreshed = true
-			if err == nil && st.USB == 1 && (st.Pending != 0 || !st.Released() && s.State().Lease == 0) {
+			if err == nil && st.Pending != 0 && s.State().Lease != 0 {
+				err = errors.New("pending input after USB interruption")
+			} else if err == nil && st.USB == 1 && !st.Released() && s.State().Lease == 0 {
 				st, err = hid.Release(s.dev)
 			}
 		case "RELEASE":

@@ -20,9 +20,11 @@ type Status struct {
 func (s Status) Released() bool {
 	return s.Buttons == 0 && s.Mods == 0 && s.Keys == 0 && s.Pending == 0
 }
+
 func (s Status) String() string {
 	return fmt.Sprintf("USB=%d SIZE=%d,%d POS=%d,%d BUTTONS=%d MODS=%d KEYS=%d PENDING=%d", s.USB, s.Width, s.Height, s.X, s.Y, s.Buttons, s.Mods, s.Keys, s.Pending)
 }
+
 func ParseStatus(line string) (Status, error) {
 	var s Status
 	n, err := fmt.Sscanf(line, "OK USB=%d SIZE=%d,%d POS=%d,%d BUTTONS=%d MODS=%d KEYS=%d PENDING=%d",
@@ -42,6 +44,7 @@ func ReadStatus(d Device) (Status, error) {
 	}
 	return ParseStatus(r)
 }
+
 func Release(d Device) (Status, error) {
 	if _, err := d.Command("RELEASE"); err != nil {
 		return Status{}, err
@@ -65,6 +68,7 @@ func Ports() []string {
 	}
 	return found
 }
+
 func DefaultPort() string {
 	if port := os.Getenv("S3_PORT"); port != "" {
 		return port
@@ -79,6 +83,7 @@ type Bridge struct {
 	mu sync.Mutex
 	fd int
 }
+
 type ProtocolError string
 
 func (e ProtocolError) Error() string { return string(e) }
@@ -98,6 +103,7 @@ func Open(path string) (*Bridge, error) {
 	}
 	return b, nil
 }
+
 func (b *Bridge) init() error {
 	if err := unix.Flock(b.fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return err
@@ -126,17 +132,20 @@ func (b *Bridge) init() error {
 	}
 	return errors.New("no PONG")
 }
+
 func (b *Bridge) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.close()
 }
+
 func (b *Bridge) close() {
 	if b.fd >= 0 {
 		unix.Close(b.fd)
 		b.fd = -1
 	}
 }
+
 func Validate(s string) error {
 	fields := strings.Fields(s)
 	if len(s) > 96 || len(fields) < 1 || len(fields) > 15 {

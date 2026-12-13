@@ -2,10 +2,11 @@ package kvm
 
 import (
 	"image"
-	"kvm-hub/internal/hid"
 	"sync"
 	"testing"
 	"time"
+
+	"kvm-hub/internal/hid"
 )
 
 type mock struct {
@@ -28,6 +29,7 @@ func (m *mock) Command(cmd string) (string, error) {
 	}
 	return "OK", nil
 }
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	end := time.Now().Add(2 * time.Second)
@@ -38,6 +40,7 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
 func TestLease(t *testing.T) {
 	m := &mock{st: hid.Status{USB: 1}}
 	s := NewSession(m)
@@ -78,6 +81,7 @@ func TestLease(t *testing.T) {
 		t.Fatal(m.lines)
 	}
 }
+
 func TestGeometry(t *testing.T) {
 	v := Viewport{W: 1920, H: 1200, Frame: image.Pt(1920, 1080)}
 	if _, _, ok := v.Abs(0, 59); ok {
@@ -89,5 +93,39 @@ func TestGeometry(t *testing.T) {
 	v.Active = image.Rect(20, 10, 1900, 1070)
 	if x, y, ok := v.Abs(20, 70); !ok || x != 0 || y != 0 {
 		t.Fatal(x, y)
+	}
+}
+
+func TestHeartbeatAndRevoke(t *testing.T) {
+	m := &mock{st: hid.Status{USB: 1}}
+	s := NewSession(m)
+	defer s.Close()
+	waitFor(t, func() bool { return s.State().Ready })
+	id, _ := s.Acquire("local")
+	if e := s.Send(id, "ABS 120 300", "DOWN LEFT"); e != nil {
+		t.Fatal(e)
+	}
+	for range 20 {
+		time.Sleep(250 * time.Millisecond)
+		if !s.Heartbeat(id) {
+			t.Fatal("dropped a live drag")
+		}
+	}
+	s.Release()
+	waitFor(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.st.Released()
+	})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, cmd := range m.lines {
+		if cmd == "KEEP" {
+			count++
+		}
+	}
+	if count < 7 {
+		t.Fatal("missing watchdog renewal", m.lines)
 	}
 }

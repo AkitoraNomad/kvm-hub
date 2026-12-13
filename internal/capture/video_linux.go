@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -195,6 +196,7 @@ func (c *Camera) Close() {
 	unix.Close(c.fd)
 	c.unmap()
 }
+
 func (c *Camera) unmap() {
 	if !c.closed || c.held != 0 {
 		return
@@ -204,6 +206,7 @@ func (c *Camera) unmap() {
 	}
 	c.maps = nil
 }
+
 func (c *Camera) release(b buffer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -216,6 +219,7 @@ func (c *Camera) release(b buffer) {
 		c.fault = fmt.Errorf("QBUF: %w", err)
 	}
 }
+
 func valid(f Format, b buffer, n int) bool {
 	used := int(b.Used)
 	if b.Flags&0x40 != 0 || used > n || used == 0 {
@@ -272,3 +276,5 @@ func (c *Camera) Next(ctx context.Context) (*Frame, error) {
 		return f, nil
 	}
 }
+
+func (c *Camera) InvalidFrames() uint64 { return c.Invalid }

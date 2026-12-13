@@ -1,8 +1,8 @@
 package gui
 
 import (
-	"fmt"
 	"github.com/egoist/mygo/ui"
+
 	"kvm-hub/internal/kvm"
 )
 
@@ -21,13 +21,13 @@ func (i *input) release() {
 	}
 	*i = input{session: i.session}
 }
-func (i *input) send(commands ...string) {
-	if i.lease != 0 {
-		if err := i.session.Send(i.lease, commands...); err != nil {
-			i.release()
-		}
+
+func (i *input) check(err error) {
+	if err != nil {
+		i.release()
 	}
 }
+
 func (i *input) handle(ev ui.InputEvent, v kvm.Viewport) bool {
 	if i.lease == 0 {
 		return false
@@ -50,21 +50,13 @@ func (i *input) handle(ev ui.InputEvent, v kvm.Viewport) bool {
 			if !i.positioned {
 				return true
 			}
-			side := "BACK"
+			side := kvm.Back
 			if ev.Key == ui.KeyForward {
-				side = "FORWARD"
+				side = kvm.Forward
 			}
-			if down {
-				i.send("DOWN " + side)
-			} else {
-				i.send("UP " + side)
-			}
+			i.check(i.session.Button(i.lease, side, down, i.x, i.y))
 		} else if ev.Code >= 4 && ev.Code <= 231 {
-			op := "KEYUP"
-			if down {
-				op = "KEYDOWN"
-			}
-			i.send(fmt.Sprintf("%s #%d", op, ev.Code))
+			i.check(i.session.Key(i.lease, int(ev.Code), down))
 		}
 		return true
 	case ui.InputPointerMove, ui.InputPointerDown, ui.InputPointerUp, ui.InputScroll:
@@ -75,7 +67,7 @@ func (i *input) handle(ev ui.InputEvent, v kvm.Viewport) bool {
 		switch ev.Kind {
 		case ui.InputPointerMove:
 			if ok {
-				i.send(kvm.Move(x, y))
+				i.check(i.session.Pointer(i.lease, x, y))
 			}
 		case ui.InputScroll:
 			if !ok {
@@ -98,29 +90,29 @@ func (i *input) handle(ev ui.InputEvent, v kvm.Viewport) bool {
 				i.dy -= float32(w * step)
 			}
 			if h != 0 || w != 0 {
-				i.send(kvm.Move(x, y), fmt.Sprintf("WHEEL %d %d", w, h))
+				i.check(i.session.Wheel(i.lease, x, y, w, h))
 			}
 		default:
 			if ev.Button < 0 || ev.Button >= 3 {
 				return true
 			}
-			name := [3]string{"LEFT", "RIGHT", "MIDDLE"}[ev.Button]
+			button := kvm.Button(ev.Button)
 			if ev.Kind == ui.InputPointerDown && ok {
 				i.buttons[ev.Button] = true
-				i.send(kvm.Move(x, y), "DOWN "+name)
+				i.check(i.session.Button(i.lease, button, true, x, y))
 			} else if ev.Kind == ui.InputPointerUp && i.buttons[ev.Button] {
 				i.buttons[ev.Button] = false
-				if ok {
-					i.send(kvm.Move(x, y), "UP "+name)
-				} else {
-					i.send("UP " + name)
+				if !ok {
+					x = -1
 				}
+				i.check(i.session.Button(i.lease, button, false, x, y))
 			}
 		}
 		return true
 	}
 	return false
 }
+
 func sign(x float32) int {
 	if x < 0 {
 		return -1

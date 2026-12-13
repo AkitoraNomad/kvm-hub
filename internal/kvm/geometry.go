@@ -27,6 +27,7 @@ func (v Viewport) Rect() (x, y, w, h float32) {
 	w, h = fw*s, fh*s
 	return (v.W - w) / 2, (v.H - h) / 2, w, h
 }
+
 func (v Viewport) Abs(x, y float32) (int, int, bool) {
 	if x < 0 || y < 0 || x >= v.W || y >= v.H || v.Frame.X < 2 || v.Frame.Y < 2 {
 		return 0, 0, false
@@ -46,5 +47,6 @@ func (v Viewport) Abs(x, y float32) (int, int, bool) {
 	}
 	return axis(px, a.Dx()), axis(py, a.Dy()), true
 }
+
 func axis(p float32, n int) int { return min(32767, int(math.Round(float64(p)*32767/float64(n-1)))) }
 func Move(x, y int) string      { return fmt.Sprintf("ABS %d %d", x, y) }

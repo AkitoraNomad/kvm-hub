@@ -47,12 +47,14 @@ func NewFrame(f Format, data []byte, done func()) *Frame {
 	v.refs.Store(1)
 	return v
 }
+
 func (f *Frame) Retain() *Frame {
 	if f.refs.Add(1) <= 1 {
 		panic("retain after release")
 	}
 	return f
 }
+
 func (f *Frame) Release() {
 	switch n := f.refs.Add(-1); {
 	case n < 0:
@@ -61,6 +63,7 @@ func (f *Frame) Release() {
 		f.done()
 	}
 }
+
 func (f *Frame) Clone() *Frame {
 	v := NewFrame(f.Format, bytes.Clone(f.Data), nil)
 	v.Sequence, v.At, v.Generation, v.DriverNS = f.Sequence, f.At, f.Generation, f.DriverNS

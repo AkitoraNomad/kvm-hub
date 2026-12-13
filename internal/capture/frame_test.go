@@ -34,6 +34,7 @@ func TestFrame(t *testing.T) {
 		t.Fatal("diff")
 	}
 }
+
 func TestFeed(t *testing.T) {
 	n := 0
 	var s Feed
@@ -53,6 +54,7 @@ func TestFeed(t *testing.T) {
 		t.Fatal("leak")
 	}
 }
+
 func TestStats(t *testing.T) {
 	var s Stats
 	now := time.Now()

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
+
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/kvm"
 )
@@ -27,6 +28,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }`
 
 type preview struct {
+	grid                bool
 	bitmap              *ui.Bitmap
 	fx                  *shader.Shader
 	options             shader.Options
@@ -122,6 +124,7 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 	p.held = lease
 	return nil
 }
+
 func (p *preview) draw(pt *ui.Painter, r ui.Rect) {
 	if p.bitmap == nil || p.format.Width == 0 {
 		return
@@ -134,5 +137,19 @@ func (p *preview) draw(pt *ui.Painter, r ui.Rect) {
 		p.fx.Draw(pt, rect, p.options)
 	} else {
 		pt.Image(p.bitmap, rect, ui.Contain)
+	}
+	if p.grid {
+		area := v.Active
+		if area.Empty() {
+			area = image.Rectangle{Max: v.Frame}
+		}
+		for _, fraction := range [][2]float32{{.05, .05}, {.95, .05}, {.5, .5}, {.05, .95}, {.95, .95}} {
+			cx := rect.X + (float32(area.Min.X)+fraction[0]*float32(area.Dx()))*rect.W/float32(v.Frame.X)
+			cy := rect.Y + (float32(area.Min.Y)+fraction[1]*float32(area.Dy()))*rect.H/float32(v.Frame.Y)
+			pt.Line(cx-14, cy, cx+14, cy, 4, ui.RGB(0, 0, 0))
+			pt.Line(cx, cy-14, cx, cy+14, 4, ui.RGB(0, 0, 0))
+			pt.Line(cx-14, cy, cx+14, cy, 2, mint)
+			pt.Line(cx, cy-14, cx, cy+14, 2, mint)
+		}
 	}
 }

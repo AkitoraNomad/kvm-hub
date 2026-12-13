@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"context"
 	"image"
 	"image/png"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/render"
 	"github.com/egoist/mygo/ui"
+
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
@@ -31,6 +33,7 @@ func (b *bridge) Command(cmd string) (string, error) {
 	b.log = append(b.log, cmd)
 	return "OK", nil
 }
+
 func TestInput(t *testing.T) {
 	b := &bridge{}
 	s := kvm.NewSession(b)
@@ -97,6 +100,7 @@ func TestPreview(t *testing.T) {
 		}
 	}
 }
+
 func TestWindow(t *testing.T) {
 	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Defaults()}
 	a.edit()
@@ -140,5 +144,74 @@ func TestShaderGL(t *testing.T) {
 			}
 			p.clear()
 		}
+	}
+}
+
+// exercise the actual view and event routing, using neither a camera nor HID.
+type synthetic struct{}
+
+func (synthetic) Next(ctx context.Context) (*capture.Frame, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(15 * time.Millisecond):
+	}
+	return capture.NewFrame(capture.Format{Width: 320, Height: 180, Pixel: "YUYV", Stride: 640, Matrix: "601"}, make([]byte, 320*180*2), nil), nil
+}
+
+func (synthetic) InvalidFrames() uint64 { return 0 }
+func (synthetic) Close()                {}
+
+func TestControlWindow(t *testing.T) {
+	a := app{theme: ui.DarkTheme(), cfg: settings.Defaults(), feed: &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return synthetic{}, nil }}}
+	// Keep race-enabled UI tests independent of software shader throughput.
+	a.cfg.Render = "rgba"
+	b := new(bridge)
+	a.input.session = kvm.NewSession(b)
+	defer a.disconnect()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ready := make(chan struct{}, 1)
+	end := make(chan struct{})
+	go func() {
+		defer close(end)
+		a.feed.Run(ctx, a.cfg.Video, true, func() {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		})
+	}()
+	defer func() { cancel(); <-end; a.preview.clear() }()
+	select {
+	case <-ctx.Done():
+		t.Fatal("no test frame")
+	case <-ready:
+	}
+	for !a.state().Ready && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	tt := ui.NewTester(a.view, 1100, 640)
+	if err := tt.Click("启用键鼠"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	if a.input.lease == 0 {
+		t.Fatal("not active", tt.Texts())
+	}
+	tt.Press(552, 320)
+	tt.Move(580, 310)
+	tt.Release(580, 310)
+	for ctx.Err() == nil {
+		b.mu.Lock()
+		ok := slices.Contains(b.log, "UP LEFT")
+		b.mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tt.Key(0, ui.KeyF10)
+	a.input.session.Close()
+	if !slices.Contains(b.log, "DOWN LEFT") || !slices.Contains(b.log, "UP LEFT") || !slices.Contains(b.log, "RELEASE") || a.input.lease != 0 {
+		t.Fatal(b.log, tt.Texts())
 	}
 }

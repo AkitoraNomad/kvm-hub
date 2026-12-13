@@ -5,20 +5,22 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"golang.org/x/sys/unix"
-	"kvm-hub/internal/capture"
-	"kvm-hub/internal/hid"
-	"kvm-hub/internal/kvm"
-	"kvm-hub/internal/settings"
 	"os"
 	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
+	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/settings"
 )
 
-const usage = "kvmctl devices | status | probe [-duration 30s] | snapshot [-o file.png] | hid [-port path] CMD ... | test-corners [-port path]"
+const usage = "kvmctl devices | status | probe [-duration 30s] | snapshot [-o file.png] | hid [-port path] CMD ... | type-us TEXT | test-corners [-port path]"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -28,6 +30,7 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
@@ -35,6 +38,14 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "devices" {
 		for _, v := range capture.Devices() {
 			fmt.Println(v.Path, v.Name, v.Formats)
+			for _, f := range v.Formats {
+				if f != "YUYV" && f != "MJPG" {
+					continue
+				}
+				for _, m := range capture.Modes(v.Path, f) {
+					fmt.Printf("  %s %s  %s fps\n", f, m.Size, strings.Join(m.Rates, "/"))
+				}
+			}
 		}
 		for _, v := range hid.Ports() {
 			fmt.Println(v, "CH340")
@@ -45,7 +56,7 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
-	if !slices.Contains([]string{"status", "probe", "snapshot", "hid", "test-corners"}, args[0]) {
+	if !slices.Contains([]string{"status", "probe", "snapshot", "hid", "type-us", "test-corners"}, args[0]) {
 		return errors.New(usage)
 	}
 	cfg := settings.Defaults()
@@ -60,6 +71,13 @@ func run(ctx context.Context, args []string) error {
 	if e := cfg.Validate(); e != nil {
 		return e
 	}
+	if args[0] != "type-us" && args[0] != "hid" && fs.NArg() != 0 {
+		return errors.New(usage)
+	}
+	if *duration <= 0 {
+		return errors.New("duration must be positive")
+	}
+	var videoErr error
 	switch args[0] {
 	case "snapshot", "probe":
 		c, e := capture.Open(cfg.Video)
@@ -106,7 +124,7 @@ func run(ctx context.Context, args []string) error {
 			fmt.Println(c.Format)
 			c.Close()
 		} else {
-			fmt.Fprintln(os.Stderr, e)
+			videoErr = e
 		}
 		if cfg.Port == "off" {
 			return e
@@ -124,6 +142,23 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "status":
 		fmt.Println(st)
+		return videoErr
+	case "type-us":
+		if fs.NArg() != 1 || !st.Released() || st.USB != 1 {
+			return errors.New("expected one string and an idle, ready keyboard")
+		}
+		taps, e := hid.ASCII(fs.Arg(0))
+		if e != nil {
+			return e
+		}
+		for _, cmd := range taps {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, e = b.Command(cmd); e != nil {
+				return e
+			}
+		}
 		return nil
 	case "test-corners":
 		if !st.Released() || st.USB != 1 {
@@ -171,6 +206,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	return nil
 }
+
 func cpuTime() float64 {
 	var u unix.Rusage
 	unix.Getrusage(unix.RUSAGE_SELF, &u)

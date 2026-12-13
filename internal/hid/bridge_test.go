@@ -2,10 +2,11 @@ package hid
 
 import (
 	"bufio"
-	"golang.org/x/sys/unix"
 	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestCommands(t *testing.T) {
@@ -23,6 +24,7 @@ func TestCommands(t *testing.T) {
 		t.Fatal("partial reply")
 	}
 }
+
 func TestSerial(t *testing.T) {
 	f, e := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if e != nil {
@@ -50,5 +52,15 @@ func TestSerial(t *testing.T) {
 	}
 	if _, e = b.Command("CLICK LEFT"); e != os.ErrClosed {
 		t.Fatal("timeout must close link")
+	}
+}
+
+func TestASCII(t *testing.T) {
+	got, e := ASCII("Go!\t#\n")
+	if e != nil || strings.Join(got, ";") != "KEY SHIFT G;KEY O;KEY SHIFT 1;KEY TAB;KEY SHIFT 3;KEY ENTER" {
+		t.Fatal(got, e)
+	}
+	if got, e = ASCII("ab你"); got != nil || e == nil {
+		t.Fatal("partial type")
 	}
 }

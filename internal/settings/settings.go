@@ -6,16 +6,19 @@ import (
 	"flag"
 	"fmt"
 	"image"
-	"kvm-hub/internal/capture"
-	"kvm-hub/internal/hid"
 	"os"
 	"path/filepath"
+
+	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
 )
 
 type Settings struct {
-	Video                   capture.Config
-	Port, Render, Fit, Area string
-	Continuous              bool
+	PreviewFPS                int
+	Video                     capture.Config
+	Port, Render, Fit, Area   string
+	Continuous                bool
+	WindowWidth, WindowHeight int
 }
 
 func Defaults() Settings {
@@ -26,8 +29,9 @@ func Defaults() Settings {
 			break
 		}
 	}
-	return Settings{Video: capture.Config{Device: path, Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Port: hid.DefaultPort(), Render: "packed", Fit: "fit"}
+	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Device: path, Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Port: hid.DefaultPort(), Render: "packed", Fit: "fit"}
 }
+
 func (s *Settings) Flags(fs *flag.FlagSet) {
 	c := &s.Video
 	fs.StringVar(&c.Device, "device", c.Device, "V4L2 node")
@@ -39,19 +43,27 @@ func (s *Settings) Flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.Range, "range", c.Range, "auto, limited or full")
 	fs.StringVar(&s.Port, "port", s.Port, "serial path or off")
 }
+
 func (s Settings) Active() (image.Rectangle, error) {
 	if s.Area == "" {
 		return image.Rectangle{}, nil
 	}
 	var x, y, w, h int
 	n, e := fmt.Sscanf(s.Area, "%d,%d,%d,%d", &x, &y, &w, &h)
-	if e != nil || n != 4 || x < 0 || y < 0 || w < 2 || h < 2 || x+w > s.Video.Width || y+h > s.Video.Height {
+	if e != nil || n != 4 || x > s.Video.Width || y > s.Video.Height || w > s.Video.Width || h > s.Video.Height || x < 0 || y < 0 || w < 2 || h < 2 || x+w > s.Video.Width || y+h > s.Video.Height {
 		return image.Rectangle{}, errors.New("active rectangle must be x,y,width,height within frame")
 	}
 	return image.Rect(x, y, x+w, y+h), nil
 }
+
 func (s Settings) Validate() error {
 	c := s.Video
+	if s.PreviewFPS < 0 || s.PreviewFPS > 240 {
+		return errors.New("preview fps must be 0–240")
+	}
+	if s.WindowWidth < 880 || s.WindowHeight < 480 || s.WindowWidth > 16384 || s.WindowHeight > 16384 {
+		return errors.New("window size outside 880x480–16384x16384")
+	}
 	if c.Width < 2 || c.Height < 2 || c.FPS < 1 || c.Width > 16384 || c.Height > 16384 || c.FPS > 1000 {
 		return errors.New("invalid size or fps")
 	}
@@ -69,6 +81,7 @@ func (s Settings) Validate() error {
 	_, e := s.Active()
 	return e
 }
+
 func Path() string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -76,8 +89,12 @@ func Path() string {
 	}
 	return filepath.Join(dir, "kvm-hub", "settings.json")
 }
+
 func Load() (Settings, error) {
 	s := Defaults()
+	if Path() == "" {
+		return s, nil
+	}
 	b, e := os.ReadFile(Path())
 	if os.IsNotExist(e) {
 		return s, nil
@@ -90,9 +107,13 @@ func Load() (Settings, error) {
 	}
 	return s, s.Validate()
 }
+
 func (s Settings) Save() error {
 	if e := s.Validate(); e != nil {
 		return e
+	}
+	if Path() == "" {
+		return errors.New("no user configuration directory")
 	}
 	dir := filepath.Dir(Path())
 	if e := os.MkdirAll(dir, 0700); e != nil {
