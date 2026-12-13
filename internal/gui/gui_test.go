@@ -1,0 +1,144 @@
+package gui
+
+import (
+	"image"
+	"image/png"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/render"
+	"github.com/egoist/mygo/ui"
+	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
+	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/settings"
+)
+
+type bridge struct {
+	mu  sync.Mutex
+	log []string
+}
+
+func (b *bridge) Command(cmd string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cmd == "STATUS" {
+		return "OK " + (hid.Status{USB: 1}).String(), nil
+	}
+	b.log = append(b.log, cmd)
+	return "OK", nil
+}
+func TestInput(t *testing.T) {
+	b := &bridge{}
+	s := kvm.NewSession(b)
+	defer s.Close()
+	end := time.Now().Add(time.Second)
+	for !s.State().Ready && time.Now().Before(end) {
+		time.Sleep(time.Millisecond)
+	}
+	id, err := s.Acquire("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := input{session: s, lease: id}
+	v := kvm.Viewport{W: 1920, H: 1080, Frame: image.Pt(1920, 1080)}
+	for _, ev := range []ui.InputEvent{
+		{Kind: ui.InputPointerDown, X: 960, Y: 540},
+		{Kind: ui.InputPointerUp, X: -1},
+		{Kind: ui.InputKeyDown, Code: ui.CodeShiftRight},
+		{Kind: ui.InputKeyDown, Code: ui.CodeKeyA},
+		{Kind: ui.InputKeyDown, Code: ui.CodeKeyA, Repeat: true},
+		{Kind: ui.InputKeyUp, Code: ui.CodeKeyA},
+		{Kind: ui.InputKeyUp, Code: ui.CodeShiftRight},
+		{Kind: ui.InputScroll, DY: -40},
+	} {
+		if !i.handle(ev, v) {
+			t.Fatal(ev)
+		}
+	}
+	want := []string{"ABS 16392 16399", "DOWN LEFT", "UP LEFT", "KEYDOWN #229", "KEYDOWN #4", "KEYUP #4", "KEYUP #229", "ABS 0 0", "WHEEL 1 0"}
+	for time.Now().Before(end) {
+		b.mu.Lock()
+		n := len(b.log)
+		b.mu.Unlock()
+		if n == len(want) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	i.handle(ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeF10}, v)
+	s.Close()
+	if i.lease != 0 || !slices.Equal(b.log, append(want, "RELEASE")) {
+		t.Fatal(b.log)
+	}
+}
+
+func TestPreview(t *testing.T) {
+	for _, mode := range []string{"packed", "nv12", "rgba"} {
+		var p preview
+		done := 0
+		f := capture.NewFrame(capture.Format{Width: 4, Height: 2, Stride: 8, Matrix: "601", Pixel: "YUYV"}, []byte{16, 128, 235, 128, 81, 90, 81, 240, 16, 128, 235, 128, 81, 90, 81, 240}, func() { done++ })
+		if e := p.update(f, mode); e != nil {
+			t.Fatal(e)
+		}
+		if mode == "packed" && done != 0 {
+			t.Fatal("released mmap too soon")
+		}
+		img := ui.NewTester(func(c *ui.Context) { ui.Box(c).Fill().Draw(p.draw) }, 4, 2).Image()
+		if img.Pix[0] > 2 || img.Pix[4] < 250 || img.Pix[12] < 240 {
+			t.Errorf("%s %v", mode, img.Pix)
+		}
+		p.clear()
+		if done != 1 {
+			t.Fatal("mapping leak")
+		}
+	}
+}
+func TestWindow(t *testing.T) {
+	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Defaults()}
+	a.edit()
+	img := ui.NewTester(a.view, 1120, 600).Image()
+	if os.Getenv("KVM_TEST_UI") != "" {
+		file, e := os.CreateTemp("", "kvm-test-*.png")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer file.Close()
+		t.Log(file.Name())
+		png.Encode(file, img)
+	}
+}
+
+func TestShaderGL(t *testing.T) {
+	if os.Getenv("KVM_TEST_GL") == "" {
+		t.Skip("requires EGL")
+	}
+	for _, matrix := range []string{"601", "709"} {
+		for _, full := range []bool{true, false} {
+			var p preview
+			data := make([]byte, 256*16*2)
+			for i := range data {
+				data[i] = byte(i*7 + i/4)
+			}
+			f := capture.NewFrame(capture.Format{Width: 256, Height: 16, Stride: 512, Pixel: "YUYV", Matrix: matrix, Full: full}, data, nil)
+			want, _ := f.RGBA(nil)
+			if e := p.update(f, "packed"); e != nil {
+				t.Fatal(e)
+			}
+			img, e := render.Still(render.Composition{Width: 256, Height: 16, Frames: 1, View: func(c *ui.Context, _ render.Frame) { ui.Box(c).Fill().Draw(p.draw) }}, 0, render.Options{Renderer: render.GPU, Workers: 1})
+			if e != nil {
+				t.Fatal(e)
+			}
+			for i, x := range img.Pix {
+				d := int(x) - int(want.Pix[i])
+				if d > 2 || d < -2 {
+					t.Fatalf("%s full=%v sample=%d delta=%d", matrix, full, i, d)
+				}
+			}
+			p.clear()
+		}
+	}
+}
