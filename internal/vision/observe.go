@@ -1,0 +1,435 @@
+package vision
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"math"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"kvm-hub/internal/capture"
+)
+
+type Box [4]int
+
+func box(r image.Rectangle) Box { return Box{r.Min.X, r.Min.Y, r.Max.X, r.Max.Y} }
+func (b Box) Rect() image.Rectangle {
+	return image.Rectangle{Min: image.Pt(b[0], b[1]), Max: image.Pt(b[2], b[3])}
+}
+func region(b []int, active image.Rectangle) (image.Rectangle, error) {
+	if b == nil {
+		return active, nil
+	}
+	if len(b) == 4 {
+		r := Box(b).Rect()
+		if !r.Empty() && r.In(active) {
+			return r, nil
+		}
+	}
+	return image.Rectangle{}, errors.New("roi must be [x1,y1,x2,y2] inside the active image, right/bottom exclusive")
+}
+
+type Observation struct {
+	ID         string    `json:"frame_id"`
+	Generation uint64    `json:"generation"`
+	Timestamp  time.Time `json:"timestamp"`
+	Width      int       `json:"width"`
+	Height     int       `json:"height"`
+	Active     Box       `json:"active"`
+	ROI        Box       `json:"roi"`
+	Elements   []Element `json:"elements"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	Change     *Change   `json:"change,omitempty"`
+	Hint       string    `json:"hint,omitempty"`
+	OCRMillis  int64     `json:"ocr_ms"`
+}
+type Change struct {
+	ID       string  `json:"frame_id"`
+	Changed  bool    `json:"changed"`
+	Bounds   Box     `json:"bounds"`
+	Ratio    float64 `json:"ratio"`
+	TimedOut bool    `json:"timed_out,omitempty"`
+}
+type Status struct {
+	Online      bool    `json:"online"`
+	Source      string  `json:"source"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	FPS         float64 `json:"fps"`
+	Generation  uint64  `json:"generation"`
+	LastFrameMS int64   `json:"last_frame_ms"`
+	OCR         string  `json:"ocr"`
+}
+type Sample struct {
+	ID     string
+	At     time.Time
+	Gen    uint64
+	Active image.Rectangle
+	Gray   *image.Gray
+}
+type record struct {
+	sample Sample
+	obs    Observation
+	issued time.Time
+}
+type Engine struct {
+	feed     *capture.Feed
+	still    image.Image
+	active   image.Rectangle
+	provider PerceptionProvider
+	prefix   string
+	mu       sync.RWMutex
+	last     *record
+	slots    chan struct{}
+	ocr      chan struct{}
+}
+
+func New(feed *capture.Feed, active image.Rectangle, provider PerceptionProvider) *Engine {
+	var seed [8]byte
+	rand.Read(seed[:])
+	return &Engine{feed: feed, active: active, provider: provider, prefix: hex.EncodeToString(seed[:]), slots: make(chan struct{}, 3), ocr: make(chan struct{}, 1)}
+}
+
+const maxPixels = 4096 * 2304
+
+func OpenImage(path string, provider PerceptionProvider) (*Engine, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	c, _, e := image.DecodeConfig(f)
+	if e != nil || c.Width < 2 || c.Height < 2 || c.Width > maxPixels/c.Height {
+		return nil, errors.New("expected PNG/JPEG up to 4096x2304 pixels")
+	}
+	if _, e = f.Seek(0, 0); e != nil {
+		return nil, e
+	}
+	img, _, e := image.Decode(f)
+	if e != nil {
+		return nil, e
+	}
+	v := New(nil, img.Bounds(), provider)
+	v.still = img
+	return v, nil
+}
+func (v *Engine) Status() Status {
+	s := Status{OCR: v.provider.Name(), Source: "v4l2"}
+	if v.still != nil {
+		r := v.still.Bounds()
+		s.Source = "image"
+		s.Online = true
+		s.Width = r.Dx()
+		s.Height = r.Dy()
+		s.Generation = 1
+		return s
+	}
+	st, err := v.feed.Status()
+	s.Width, s.Height = st.Width, st.Height
+	rate, _ := st.Rates()
+	s.FPS = math.Round(rate*10) / 10
+	if !st.Last.IsZero() {
+		s.LastFrameMS = time.Since(st.Last).Milliseconds()
+	}
+	f, _ := v.feed.Latest(0)
+	if f != nil {
+		s.Generation = f.Generation
+		f.Release()
+		s.Online = err == nil && s.LastFrameMS < 750
+	}
+	return s
+}
+func (v *Engine) acquire() error {
+	select {
+	case v.slots <- struct{}{}:
+		return nil
+	default:
+		return errors.New("vision busy, try later")
+	}
+}
+func (v *Engine) release() { <-v.slots }
+
+// read copies luma (or RGB for an explicit screenshot) while the mapping is
+// leased. No device buffer survives OCR, PNG encoding or a client wait.
+func (v *Engine) read(rgb bool) (Sample, image.Image, error) {
+	var color image.Image
+	var f *capture.Frame
+	var sample Sample
+	var bounds image.Rectangle
+	if v.still != nil {
+		color = v.still
+		bounds = color.Bounds()
+		sample = Sample{Gen: 1, ID: v.prefix + "-still", At: time.Now()}
+	} else {
+		var version uint64
+		f, version = v.feed.Latest(0)
+		if f == nil {
+			return sample, nil, errors.New("video not ready")
+		}
+		defer f.Release()
+		st, err := v.feed.Status()
+		if err != nil || time.Since(st.Last) > 750*time.Millisecond {
+			return sample, nil, errors.New("video unavailable or stale")
+		}
+		if f.Width > maxPixels/f.Height {
+			return sample, nil, errors.New("frame exceeds vision budget")
+		}
+		bounds = image.Rect(0, 0, f.Width, f.Height)
+		sample = Sample{Gen: f.Generation, ID: fmt.Sprintf("%s-%d-%d", v.prefix, f.Generation, version), At: st.Last}
+		if rgb || f.Pixel != "YUYV" {
+			color, err = f.RGBA(nil)
+			if err != nil {
+				return sample, nil, err
+			}
+		}
+	}
+	sample.Active = v.active
+	if sample.Active.Empty() {
+		sample.Active = bounds
+	}
+	if !sample.Active.In(bounds) || sample.Active.Dx() < 2 || sample.Active.Dy() < 2 {
+		return sample, nil, errors.New("invalid active rectangle for capture mode")
+	}
+	if rgb {
+		return sample, color, nil
+	}
+	g := image.NewGray(bounds)
+	if color != nil {
+		draw.Draw(g, bounds, color, bounds.Min, draw.Src)
+	} else {
+		for y := 0; y < f.Height; y++ {
+			src := f.Data[y*f.Stride:]
+			dst := g.Pix[y*g.Stride:]
+			for x := 0; x < f.Width; x++ {
+				dst[x] = src[2*x]
+			}
+		}
+	}
+	sample.Gray = g
+	return sample, nil, nil
+}
+
+func (v *Engine) Snapshot() (Sample, error) {
+	if err := v.acquire(); err != nil {
+		return Sample{}, err
+	}
+	defer v.release()
+	s, _, e := v.read(false)
+	return s, e
+}
+
+func (v *Engine) Screenshot(roi []int) (string, Box, []byte, error) {
+	if e := v.acquire(); e != nil {
+		return "", Box{}, nil, e
+	}
+	defer v.release()
+	s, img, err := v.read(true)
+	if err != nil {
+		return "", Box{}, nil, err
+	}
+	r, e := region(roi, s.Active)
+	if e != nil {
+		return "", Box{}, nil, e
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	draw.Draw(dst, dst.Bounds(), img, r.Min, draw.Src)
+	var b bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if e = enc.Encode(&b, dst); e != nil {
+		return "", Box{}, nil, e
+	}
+	return s.ID, box(r), b.Bytes(), nil
+}
+
+func (v *Engine) current() *record {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.last
+}
+func (v *Engine) Latest() (Observation, bool) {
+	rec := v.current()
+	if rec == nil {
+		return Observation{}, false
+	}
+	s := v.Status()
+	if !s.Online || s.Generation != rec.sample.Gen {
+		return Observation{}, false
+	}
+	return rec.obs, true
+}
+func (v *Engine) Observe(ctx context.Context, roi []int) (Observation, error) {
+	select {
+	case v.ocr <- struct{}{}:
+		defer func() { <-v.ocr }()
+	default:
+		return Observation{}, errors.New("OCR busy")
+	}
+	s, err := v.Snapshot()
+	if err != nil {
+		return Observation{}, err
+	}
+	r, err := region(roi, s.Active)
+	if err != nil {
+		return Observation{}, err
+	}
+	b := s.Gray.Bounds()
+	o := Observation{ID: s.ID, Generation: s.Gen, Timestamp: s.At, Width: b.Dx(), Height: b.Dy(), ROI: box(r), Active: box(s.Active)}
+	prev := v.current()
+	same := prev != nil && prev.sample.Gen == s.Gen && prev.sample.Gray.Bounds() == b
+	if same {
+		diff := Compare(prev.sample, s, r)
+		o.Change = &diff
+	}
+	if same && prev.obs.ROI == o.ROI && bytes.Equal(prev.sample.Gray.Pix, s.Gray.Pix) {
+		o.Elements = prev.obs.Elements
+		o.Hint = prev.obs.Hint
+		o.Truncated = prev.obs.Truncated
+	} else {
+		start := time.Now()
+		elements, e := v.provider.Recognize(ctx, s.Gray, r)
+		if e != nil {
+			return Observation{}, e
+		}
+		o.OCRMillis = time.Since(start).Milliseconds()
+		o.Elements = make([]Element, 0, min(len(elements), 256))
+		high := 0
+		for _, item := range elements {
+			if len(o.Elements) >= 256 {
+				o.Truncated = true
+				break
+			}
+			rr := item.Bounds.Rect()
+			if rr.Empty() || !rr.In(r) {
+				continue
+			}
+			x, y := (rr.Min.X+rr.Max.X-1)/2, (rr.Min.Y+rr.Max.Y-1)/2
+			item.ID = fmt.Sprintf("t%d-%d-%d-%d", rr.Min.X, rr.Min.Y, rr.Max.X, rr.Max.Y)
+			item.Center = [2]int{x, y}
+			item.Normalized = [2]float64{float64(x-s.Active.Min.X) / float64(s.Active.Dx()-1), float64(y-s.Active.Min.Y) / float64(s.Active.Dy()-1)}
+			if item.Confidence >= 0.6 {
+				high++
+			}
+			o.Elements = append(o.Elements, item)
+		}
+		if len(o.Elements) == 0 {
+			o.Hint = "No text detected. Try a smaller ROI or an authorized screenshot."
+		} else if high*2 < len(o.Elements) {
+			o.Hint = "Low confidence. Verify the target using an ROI."
+		}
+	}
+	if ctx.Err() != nil {
+		return Observation{}, ctx.Err()
+	}
+	if now := v.Status(); !now.Online || now.Generation != s.Gen {
+		return Observation{}, errors.New("stream changed during observation")
+	}
+	v.mu.Lock()
+	v.last = &record{s, o, time.Now()}
+	v.mu.Unlock()
+	return o, nil
+}
+
+func Find(o Observation, query string) (Observation, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return Observation{}, errors.New("query required")
+	}
+	items := []Element{}
+	for _, el := range o.Elements {
+		if strings.Contains(strings.ToLower(el.Text), q) {
+			items = append(items, el)
+		}
+	}
+	o.Elements = items
+	return o, nil
+}
+
+// Compare ignores low-level luma noise. Coordinates are always full-frame.
+func Compare(a, b Sample, r image.Rectangle) Change {
+	d := Change{ID: b.ID}
+	if a.Gen != b.Gen || a.Gray.Bounds() != b.Gray.Bounds() {
+		d.Changed = true
+		d.Bounds = box(r)
+		d.Ratio = 1
+		return d
+	}
+	x0, y0, x1, y1, n := r.Max.X, r.Max.Y, r.Min.X, r.Min.Y, 0
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		off := y * a.Gray.Stride
+		pa, pb := a.Gray.Pix[off:], b.Gray.Pix[off:]
+		for x := r.Min.X; x < r.Max.X; x++ {
+			delta := int(pa[x]) - int(pb[x])
+			if delta >= -10 && delta <= 10 {
+				continue
+			}
+			n++
+			x0 = min(x0, x)
+			x1 = max(x1, x+1)
+			y0 = min(y0, y)
+			y1 = y + 1
+		}
+	}
+	if n > 0 {
+		d.Changed = true
+		d.Bounds = Box{x0, y0, x1, y1}
+		d.Ratio = float64(n) / float64(r.Dx()*r.Dy())
+	}
+	return d
+}
+
+func (v *Engine) Reference(id string) (Sample, Observation, error) {
+	rec := v.current()
+	if rec == nil || id == "" || rec.obs.ID != id || time.Since(rec.issued) > 30*time.Second {
+		return Sample{}, Observation{}, errors.New("unknown or expired frame_id, observe again")
+	}
+	return rec.sample, rec.obs, nil
+}
+
+func (v *Engine) Wait(ctx context.Context, base Sample, roi []int, timeout time.Duration) (Change, error) {
+	if timeout <= 0 || timeout > 15*time.Second {
+		return Change{}, errors.New("timeout must be 1..15000 ms")
+	}
+	r, e := region(roi, base.Active)
+	if e != nil {
+		return Change{}, e
+	}
+	if e = v.acquire(); e != nil {
+		return Change{}, e
+	}
+	defer v.release()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		s, _, e := v.read(false)
+		if e != nil {
+			return Change{}, e
+		}
+		if base.Gen != s.Gen {
+			return Change{}, errors.New("stream restarted, observe again")
+		}
+		if s.ID != base.ID {
+			d := Compare(base, s, r)
+			if d.Changed {
+				return d, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return Change{}, ctx.Err()
+		case <-timer.C:
+			return Change{ID: s.ID, TimedOut: true}, nil
+		case <-tick.C:
+		}
+	}
+}

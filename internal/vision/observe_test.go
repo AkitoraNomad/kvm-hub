@@ -1,0 +1,65 @@
+package vision
+
+import (
+	"context"
+	"image"
+	"testing"
+	"time"
+)
+
+type fake struct{ calls int }
+
+func (*fake) Name() string { return "fake" }
+func (f *fake) Recognize(ctx context.Context, img *image.Gray, r image.Rectangle) ([]Element, error) {
+	f.calls++
+	return []Element{{Text: "Hello", Bounds: box(r), Confidence: .9}}, nil
+}
+func TestObservation(t *testing.T) {
+	f := &fake{}
+	v := New(nil, image.Rectangle{}, f)
+	v.still = image.NewGray(image.Rect(0, 0, 30, 30))
+	r := []int{10, 10, 18, 20}
+	o, e := v.Observe(t.Context(), r)
+	if e != nil || o.Elements[0].Center != [2]int{13, 14} {
+		t.Fatal(o, e)
+	}
+	again, e := v.Observe(t.Context(), r)
+	if e != nil || f.calls != 1 || again.Change.Changed {
+		t.Fatal(again, e)
+	}
+	a, e := Find(o, "HEL")
+	if e != nil || len(a.Elements) != 1 {
+		t.Fatal(a, e)
+	}
+	if _, e = v.Observe(t.Context(), []int{1, 1, 0, 0}); e == nil {
+		t.Fatal("inverted roi")
+	}
+	s, _, e := v.Reference(o.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	d, e := v.Wait(t.Context(), s, nil, time.Millisecond)
+	if e != nil || !d.TimedOut || d.Changed {
+		t.Fatal(d, e)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := v.Wait(ctx, s, nil, time.Second); err == nil {
+		t.Fatal("cancelled wait")
+	}
+	b, _ := v.Snapshot()
+	b.Gray.Pix[1] = 255
+	if diff := Compare(s, b, s.Active); !diff.Changed || diff.Bounds != (Box{1, 0, 2, 1}) {
+		t.Fatal(diff)
+	}
+	if Compare(s, b, o.ROI.Rect()).Changed {
+		t.Fatal("outside ROI")
+	}
+}
+func TestTSV(t *testing.T) {
+	tsv := "5\t1\t1\t1\t1\t1\t0\t2\t20\t20\t96\t设\n5\t1\t1\t1\t1\t2\t28\t2\t20\t20\t84\t备\n"
+	items := lines([]byte(tsv), image.Rect(12, 50, 90, 90), 2)
+	if len(items) != 1 || items[0].Bounds != (Box{12, 51, 36, 61}) || items[0].Text != "设备" || items[0].Confidence != .9 {
+		t.Fatal(items)
+	}
+}
