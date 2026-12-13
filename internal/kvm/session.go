@@ -3,6 +3,7 @@
 package kvm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,11 +22,16 @@ type State struct {
 	Err    error
 }
 
+type command struct {
+	line   string
+	result chan error
+}
+
 type Session struct {
 	dev               hid.Device
 	mu                sync.Mutex
 	state             State
-	queue             []string
+	queue             []command
 	expiry            time.Time
 	next              Lease
 	releasing, closed bool
@@ -77,6 +83,11 @@ func (s *Session) signal() {
 }
 
 func (s *Session) revoke() {
+	for _, q := range s.queue {
+		if q.result != nil {
+			q.result <- errors.New("input cancelled")
+		}
+	}
 	s.queue = nil
 	s.state.Lease, s.state.Owner = 0, ""
 	s.releasing = true
@@ -88,6 +99,34 @@ func (s *Session) Release() {
 	defer s.mu.Unlock()
 	if s.state.Lease != 0 {
 		s.revoke()
+	}
+}
+
+// ReleaseLease cannot accidentally revoke a newer holder during cancellation.
+func (s *Session) ReleaseLease(id Lease) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id != 0 && id == s.state.Lease {
+		s.revoke()
+	}
+}
+
+// Execute awaits the serial response. An interrupted command may have reached
+// the target. Never retry automatically, and drop any unsent commands.
+func (s *Session) Execute(ctx context.Context, id Lease, cmd string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	result := make(chan error, 1)
+	if err := s.enqueue(id, result, cmd); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		s.ReleaseLease(id)
+		return ctx.Err()
+	case err := <-result:
+		return err
 	}
 }
 
@@ -103,6 +142,9 @@ func (s *Session) Close() {
 }
 
 func (s *Session) Send(id Lease, cmds ...string) error {
+	return s.enqueue(id, nil, cmds...)
+}
+func (s *Session) enqueue(id Lease, result chan error, cmds ...string) error {
 	for _, cmd := range cmds {
 		if err := hid.Validate(cmd); err != nil {
 			return err
@@ -115,15 +157,15 @@ func (s *Session) Send(id Lease, cmds ...string) error {
 	}
 	for _, cmd := range cmds {
 		n := len(s.queue)
-		if n > 0 && strings.HasPrefix(cmd, "ABS ") && strings.HasPrefix(s.queue[n-1], "ABS ") {
-			s.queue[n-1] = cmd
+		if n > 0 && result == nil && s.queue[n-1].result == nil && strings.HasPrefix(cmd, "ABS ") && strings.HasPrefix(s.queue[n-1].line, "ABS ") {
+			s.queue[n-1].line = cmd
 			continue
 		}
 		if n >= 128 {
 			s.revoke()
 			return errors.New("input backlog, released control")
 		}
-		s.queue = append(s.queue, cmd)
+		s.queue = append(s.queue, command{cmd, result})
 	}
 	s.signal()
 	return nil
@@ -142,6 +184,7 @@ func (s *Session) run() {
 			s.revoke()
 		}
 		var cmd string
+		var result chan error
 		switch {
 		case s.releasing:
 			cmd = "RELEASE"
@@ -154,7 +197,7 @@ func (s *Session) run() {
 		case held && !now.Before(keep):
 			cmd = "KEEP"
 		case len(s.queue) > 0:
-			cmd = s.queue[0]
+			cmd, result = s.queue[0].line, s.queue[0].result
 			s.queue = s.queue[1:]
 		}
 		s.mu.Unlock()
@@ -216,6 +259,9 @@ func (s *Session) run() {
 				s.revoke()
 			}
 			held = false
+		}
+		if result != nil {
+			result <- err
 		}
 		s.mu.Unlock()
 	}

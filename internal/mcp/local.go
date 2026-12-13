@@ -33,6 +33,7 @@ func checkDir(path string) error {
 }
 
 type Listener struct {
+	gateway  *Gateway
 	cancel   context.CancelFunc
 	listener *net.UnixListener
 	done     chan struct{}
@@ -69,7 +70,7 @@ func (g *Gateway) Listen(path string) (*Listener, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Listener{listener: l, cancel: cancel, done: make(chan struct{})}
+	s := &Listener{gateway: g, listener: l, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		var clients sync.WaitGroup
 		defer close(s.done)
@@ -98,7 +99,7 @@ func (g *Gateway) Listen(path string) (*Listener, error) {
 	return s, nil
 }
 func (l *Listener) Close() {
-	l.once.Do(func() { l.cancel(); l.listener.Close() })
+	l.once.Do(func() { l.gateway.cancelInput(true); l.cancel(); l.listener.Close() })
 }
 func (l *Listener) Done() <-chan struct{} { return l.done }
 

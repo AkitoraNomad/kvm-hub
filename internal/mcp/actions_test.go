@@ -1,0 +1,165 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
+	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/vision"
+)
+
+// A two-state test desktop changes only after HID reports. The provider
+// reads that change from the feed, independently of the MCP result.
+type desktop struct {
+	mu    sync.Mutex
+	state byte
+	cmds  []string
+	down  bool
+}
+
+func (d *desktop) Command(cmd string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if cmd == "STATUS" {
+		st := hid.Status{USB: 1}
+		if d.down {
+			st.Buttons = 1
+		}
+		return "OK " + st.String(), nil
+	}
+	d.cmds = append(d.cmds, cmd)
+	switch cmd {
+	case "CLICK LEFT":
+		d.state = 80
+	case "KEY A":
+		if d.state == 80 {
+			d.state = 160
+		}
+	case "DOWN LEFT":
+		d.down = true
+	case "RELEASE", "UP LEFT":
+		d.down = false
+	}
+	return "OK", nil
+}
+func (d *desktop) Next(ctx context.Context) (*capture.Frame, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(8 * time.Millisecond):
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	data := make([]byte, 64*32*2)
+	for j := 0; j < len(data); j += 2 {
+		data[j] = d.state
+		data[j+1] = 128
+	}
+	return capture.NewFrame(capture.Format{Pixel: "YUYV", Width: 64, Height: 32, Stride: 128}, data, nil), nil
+}
+func (*desktop) Close()                {}
+func (*desktop) InvalidFrames() uint64 { return 0 }
+func (*desktop) Name() string          { return "simulator" }
+func (*desktop) Recognize(_ context.Context, img *image.Gray, _ image.Rectangle) ([]vision.Element, error) {
+	text := map[byte]string{0: "Open", 80: "Name", 160: "a"}[img.Pix[0]]
+	return []vision.Element{{Bounds: vision.Box{8, 8, 30, 18}, Kind: "text", Text: text, Confidence: .95}}, nil
+}
+func (d *desktop) held() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.down }
+func until(t *testing.T, test func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !test() {
+		if time.Now().After(deadline) {
+			t.Fatal("timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+func TestControlMCP(t *testing.T) {
+	d := &desktop{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
+	go feed.Run(ctx, capture.Config{}, true, func() {})
+	engine := vision.New(feed, image.Rectangle{}, d)
+	session := kvm.NewSession(d)
+	defer session.Close()
+	until(t, func() bool { return session.State().Ready && engine.Status().Online })
+	g := New(engine, Options{Input: session})
+	c, s := sdk.NewInMemoryTransports()
+	if _, e := g.server.Connect(ctx, s, nil); e != nil {
+		t.Fatal(e)
+	}
+	client, e := sdk.NewClient(&sdk.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, c, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer client.Close()
+	call := func(tool string, ok bool, args map[string]any) string {
+		t.Helper()
+		res, e := client.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: args})
+		if e != nil || res.IsError == ok {
+			t.Fatalf("%s: %+v %v", tool, res, e)
+		}
+		return res.Content[0].(*sdk.TextContent).Text
+	}
+	observe := func(want string) vision.Observation {
+		t.Helper()
+		call("kvm_observe", true, map[string]any{})
+		o, ok := engine.Latest()
+		if !ok || o.Elements[0].Text != want {
+			t.Fatal(want, o)
+		}
+		return o
+	}
+	first := observe("Open")
+	click := map[string]any{"frame_id": first.ID, "element_id": first.Elements[0].ID}
+	if r := call("kvm_click", true, click); !strings.Contains(r, "screen_changed") {
+		t.Fatal(r)
+	}
+	time.Sleep(160 * time.Millisecond)
+	call("kvm_click", false, click)
+	second := observe("Name")
+	time.Sleep(160 * time.Millisecond)
+	call("kvm_type_text", true, map[string]any{"frame_id": second.ID, "text": "a"})
+	third := observe("a")
+	call("kvm_key_combo", false, map[string]any{"frame_id": third.ID, "keys": "CTRL ALT DELETE"})
+	call("kvm_type_text", false, map[string]any{"frame_id": third.ID, "text": "a\n"})
+	d.mu.Lock()
+	d.state = 0
+	d.mu.Unlock()
+	until(t, func() bool { s, _ := engine.Snapshot(); return s.Gray != nil && s.Gray.Pix[0] == 0 })
+	time.Sleep(160 * time.Millisecond)
+	call("kvm_click", false, map[string]any{"frame_id": third.ID, "point": []int{12, 10}})
+	fourth := observe("Open")
+	time.Sleep(160 * time.Millisecond)
+	finished := make(chan error, 1)
+	go func() {
+		res, e := client.CallTool(ctx, &sdk.CallToolParams{Name: "kvm_drag", Arguments: map[string]any{"frame_id": fourth.ID, "point": []int{10, 10}, "end": []int{40, 10}}})
+		if e == nil && !res.IsError {
+			e = fmt.Errorf("revoked drag succeeded")
+		}
+		finished <- e
+	}()
+	until(t, d.held)
+	g.cancelInput(true)
+	if e := <-finished; e != nil {
+		t.Fatal(e)
+	}
+	until(t, func() bool { return !d.held() })
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.cmds) < 5 || !slices.Contains(d.cmds, "KEY A") || strings.Count(strings.Join(d.cmds, ","), "CLICK LEFT") != 1 || d.cmds[len(d.cmds)-1] != "RELEASE" {
+		t.Fatal(d.cmds)
+	}
+	t.Log("observed Open → clicked → observed Name → typed → verified a; rejected replay and stale target; revoked active drag")
+}

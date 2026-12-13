@@ -19,12 +19,14 @@ type Launch struct {
 	Language             string
 }
 type dashboard struct {
-	home, images bool
-	ocr          vision.Tesseract
-	gateway      *mcp.Gateway
-	listener     *mcp.Listener
-	previous     uint64
-	history      []float32
+	controlEnabled bool
+	past           mcp.Metrics
+	home, images   bool
+	ocr            vision.Tesseract
+	gateway        *mcp.Gateway
+	listener       *mcp.Listener
+	previous       uint64
+	history        []float32
 }
 
 func (a *app) initOCR(language string) { a.ocr = vision.Detect(language) }
@@ -34,23 +36,40 @@ func (a *app) startService() {
 	}
 	active, _ := a.cfg.Active()
 	engine := vision.New(a.feed, active, a.ocr)
-	g := mcp.New(engine, mcp.Options{Images: a.images})
+	opts := mcp.Options{Images: a.images}
+	if a.controlEnabled {
+		if a.input.session == nil || !a.state().Ready || !engine.Status().Online {
+			a.notice = "授权控制需要已连接的视频和 USB 键鼠桥"
+			return
+		}
+		opts.Input = a.input.session
+	}
+	g := mcp.New(engine, opts)
 	l, e := g.Listen(mcp.SocketPath())
 	if e != nil {
 		a.notice = "MCP 启动失败 · " + e.Error()
 		return
 	}
 	a.listener = l
+	a.past = mcp.Metrics{}
 	a.gateway = g
 	a.notice = ""
 }
 func (a *app) stopService() {
 	if a.listener != nil {
 		a.listener.Close()
+		a.past = a.gateway.Metrics()
+		a.past.Clients = 0
 		a.listener = nil
+		a.gateway = nil
+		a.controlEnabled = false
 	}
 }
 func (a *app) navigate(desktop bool) {
+	if desktop && a.controlEnabled && a.listener != nil {
+		a.stopService()
+		a.notice = "已停止 MCP 控制，近程桌面可接管键鼠"
+	}
 	a.input.release()
 	a.preview.clear()
 	a.preview.viewport.Mode = a.cfg.Fit
@@ -122,7 +141,7 @@ func (a *app) message(c *ui.Context) {
 }
 func (a *app) overview(c *ui.Context) {
 	live := a.listener != nil
-	var m mcp.Metrics
+	m := a.past
 	if a.gateway != nil {
 		m = a.gateway.Metrics()
 	}
@@ -164,7 +183,11 @@ func (a *app) overview(c *ui.Context) {
 						row(c).Children(func() {
 							heading(c, "MCP 服务")
 							if live {
-								badge(c, "运行中", true)
+								if a.controlEnabled {
+									badge(c, "允许控制", true)
+								} else {
+									badge(c, "运行中", true)
+								}
 							} else {
 								badge(c, "已停止", false)
 							}
@@ -196,6 +219,10 @@ func (a *app) overview(c *ui.Context) {
 						row(c).Children(func() {
 							label(c, "结构化观察").TextColor(ink)
 							ui.Checkbox(c, &a.images, "允许截图").Disabled(live)
+							ui.Checkbox(c, &a.controlEnabled, "允许键鼠").Disabled(live)
+							if live && a.controlEnabled {
+								label(c, "进入桌面即接管").TextColor(red)
+							}
 						})
 						row(c).Padding(9, 12).Radius(9).Background(base).Children(func() {
 							ui.Text(c, "kvm-mcp -connect").TextColor(ink).FontSize(13)

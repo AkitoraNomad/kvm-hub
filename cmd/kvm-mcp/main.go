@@ -13,6 +13,8 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
+	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/mcp"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/vision"
@@ -31,6 +33,7 @@ func run(ctx context.Context) error {
 	relay := flag.Bool("connect", false, "use the running local KVM Hub service; no direct hardware access")
 	offline := flag.String("image", "", "offline PNG or JPEG fixture")
 	language := flag.String("ocr", "auto", "Tesseract language, e.g. chi_sim+eng")
+	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle serial device)")
 	images := flag.Bool("allow-images", false, "enable explicit screenshot requests")
 	flag.StringVar(&cfg.Area, "active", "", "active capture x,y,width,height")
 	flag.Parse()
@@ -46,9 +49,15 @@ func run(ctx context.Context) error {
 	if e := cfg.Validate(); e != nil {
 		return e
 	}
+	if *input != "off" && (*input != "move" && *input != "control" || *offline != "" || cfg.Port == "" || cfg.Port == "off") {
+		return fmt.Errorf("input requires move or control, live capture and a serial port")
+	}
 	ocr := vision.Detect(*language)
 	var v *vision.Engine
 	if *offline != "" {
+		if cfg.Area != "" {
+			return fmt.Errorf("offline mode uses the full image; use roi for a subregion")
+		}
 		var e error
 		v, e = vision.OpenImage(*offline, ocr)
 		if e != nil {
@@ -71,6 +80,34 @@ func run(ctx context.Context) error {
 			time.Sleep(15 * time.Millisecond)
 		}
 	}
-	g := mcp.New(v, mcp.Options{Images: *images})
+	opts := mcp.Options{Images: *images}
+	if *input != "off" {
+		if !v.Status().Online {
+			return fmt.Errorf("input needs a live video stream")
+		}
+		b, e := hid.Open(cfg.Port)
+		if e != nil {
+			return e
+		}
+		defer b.Close()
+		st, e := hid.ReadStatus(b)
+		if e != nil {
+			return e
+		}
+		if st.USB != 1 || !st.Released() {
+			return fmt.Errorf("USB not ready or input already held")
+		}
+		opts.Input = kvm.NewSession(b)
+		defer opts.Input.Close()
+		opts.MoveOnly = *input == "move"
+		deadline := time.Now().Add(time.Second)
+		for !opts.Input.State().Ready && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond * 10)
+		}
+		if !opts.Input.State().Ready {
+			return fmt.Errorf("HID session unavailable")
+		}
+	}
+	g := mcp.New(v, opts)
 	return g.Run(ctx, &sdk.StdioTransport{MaxLineLength: 64 << 10})
 }

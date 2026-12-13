@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"sync"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/vision"
@@ -35,6 +36,7 @@ type Gateway struct {
 	server  *sdk.Server
 	mu      sync.Mutex
 	metrics Metrics
+	control controller
 }
 
 func (g *Gateway) Metrics() Metrics {
@@ -59,9 +61,21 @@ func (g *Gateway) log(tool string, start time.Time, ok bool) {
 }
 func (g *Gateway) Run(ctx context.Context, t sdk.Transport) error {
 	g.mu.Lock()
+	if g.options.Input != nil && g.metrics.Clients > 0 {
+		g.mu.Unlock()
+		return errors.New("control service already has a client")
+	}
 	g.metrics.Clients++
 	g.mu.Unlock()
-	defer func() { g.mu.Lock(); g.metrics.Clients--; g.mu.Unlock() }()
+	defer func() {
+		g.cancelInput(false)
+		g.mu.Lock()
+		g.metrics.Clients--
+		if g.metrics.Clients == 0 {
+			g.engine.Forget()
+		}
+		g.mu.Unlock()
+	}()
 	return g.server.Run(ctx, t)
 }
 
@@ -176,6 +190,9 @@ func New(v *vision.Engine, options Options) *Gateway {
 			}
 			return &sdk.ReadResourceResult{Contents: []*sdk.ResourceContents{{URI: uri, MIMEType: "application/json", Text: string(raw)}}}, nil
 		})
+	}
+	if options.Input != nil {
+		g.addActions()
 	}
 	return g
 }

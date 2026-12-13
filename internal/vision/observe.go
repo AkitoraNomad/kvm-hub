@@ -89,6 +89,8 @@ type Engine struct {
 	prefix   string
 	mu       sync.RWMutex
 	last     *record
+	serial   uint64
+	claimed  bool
 	slots    chan struct{}
 	ocr      chan struct{}
 }
@@ -333,6 +335,9 @@ func (v *Engine) Observe(ctx context.Context, roi []int) (Observation, error) {
 		return Observation{}, errors.New("stream changed during observation")
 	}
 	v.mu.Lock()
+	v.serial++
+	o.ID = fmt.Sprintf("%s.%d", s.ID, v.serial)
+	v.claimed = false
 	v.last = &record{s, o, time.Now()}
 	v.mu.Unlock()
 	return o, nil
@@ -386,6 +391,13 @@ func Compare(a, b Sample, r image.Rectangle) Change {
 	return d
 }
 
+// Forget drops a disconnected client's cached OCR and invalidates its targets.
+func (v *Engine) Forget() {
+	v.mu.Lock()
+	v.last = nil
+	v.mu.Unlock()
+}
+
 func (v *Engine) Reference(id string) (Sample, Observation, error) {
 	rec := v.current()
 	if rec == nil || id == "" || rec.obs.ID != id || time.Since(rec.issued) > 30*time.Second {
@@ -432,4 +444,16 @@ func (v *Engine) Wait(ctx context.Context, base Sample, roi []int, timeout time.
 		case <-tick.C:
 		}
 	}
+}
+
+// Claim consumes the newest observation once, even if a subsequent
+// serial response is lost. A repeat requires a fresh observation.
+func (v *Engine) Claim(id string) (Sample, Observation, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.last == nil || v.claimed || v.last.obs.ID != id || time.Since(v.last.sample.At) > 15*time.Second {
+		return Sample{}, Observation{}, errors.New("expired, used or unknown frame_id; observe again")
+	}
+	v.claimed = true
+	return v.last.sample, v.last.obs, nil
 }

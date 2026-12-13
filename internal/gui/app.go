@@ -157,6 +157,9 @@ func (a *app) stopVideo() {
 }
 
 func (a *app) disconnect() {
+	if a.listener != nil && a.controlEnabled {
+		a.stopService()
+	}
 	a.input.release()
 	if a.input.session != nil {
 		a.input.session.Close()
@@ -234,6 +237,10 @@ func (a *app) poll() {
 		}
 	}
 	s, e := a.feed.Status()
+	if a.listener != nil && a.controlEnabled && (!a.state().Ready || e != nil || time.Since(s.Last) > 750*time.Millisecond) {
+		a.stopService()
+		a.notice = "设备连接中断，已停止 MCP 控制"
+	}
 	if a.input.lockState() == wayland.Inactive {
 		a.input.release()
 		a.notice = "桌面已解除快捷键锁定，已释放控制"
@@ -306,6 +313,10 @@ func (a *app) snapshot() {
 }
 
 func (a *app) edit() {
+	if a.controlEnabled && a.listener != nil {
+		a.stopService()
+		a.notice = "已停止 MCP 控制，修改设置后请重新授权"
+	}
 	a.input.release()
 	a.panel = true
 	a.draft = a.cfg
@@ -356,7 +367,7 @@ func (a *app) apply() {
 		a.notice = e.Error()
 		return
 	}
-	reopen := a.listener != nil
+	reopen := a.listener != nil && !a.controlEnabled
 	a.panel = false
 	a.cfg = cfg
 	a.notice = "设置已保存"

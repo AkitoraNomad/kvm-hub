@@ -34,7 +34,10 @@ func TestObservation(t *testing.T) {
 	if _, e = v.Observe(t.Context(), []int{1, 1, 0, 0}); e == nil {
 		t.Fatal("inverted roi")
 	}
-	s, _, e := v.Reference(o.ID)
+	if _, _, err := v.Reference(o.ID); err == nil {
+		t.Fatal("superseded observation")
+	}
+	s, _, e := v.Reference(again.ID)
 	if e != nil {
 		t.Fatal(e)
 	}

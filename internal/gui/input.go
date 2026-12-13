@@ -36,7 +36,7 @@ func (i *input) release() {
 		i.shortcuts.Restore()
 	}
 	if i.session != nil && i.lease != 0 {
-		i.session.Release()
+		i.session.ReleaseLease(i.lease)
 	}
 	*i = input{session: i.session}
 }
