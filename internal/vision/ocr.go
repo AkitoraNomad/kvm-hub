@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/image/draw"
 	"image"
 	"os"
 	"os/exec"
@@ -17,6 +16,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/image/draw"
 )
 
 type Element struct {
@@ -62,25 +63,46 @@ func (t Tesseract) Name() string {
 	return "tesseract/" + t.Language
 }
 func (t Tesseract) Recognize(ctx context.Context, gray *image.Gray, r image.Rectangle) ([]Element, error) {
+	return t.recognize(ctx, gray, r, "11")
+}
+func (t Tesseract) RecognizeBlock(ctx context.Context, gray *image.Gray, r image.Rectangle) ([]Element, error) {
+	return t.recognize(ctx, gray, r, "6")
+}
+func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rectangle, psm string) ([]Element, error) {
 	if t.Language == "" {
 		return nil, errors.New("OCR unavailable: install Tesseract and chi_sim or eng data")
 	}
 	scale := 1
-	if r.Dx()*r.Dy() <= 750000 {
+	if r.Dx()*r.Dy() <= 120000 {
+		scale = 4
+	} else if r.Dx()*r.Dy() <= 750000 {
 		scale = 2
 	}
 	// PGM lets us pass raw luminance over stdin, without desktop files.
 	w, h := r.Dx()*scale, r.Dy()*scale
 	img := image.NewGray(image.Rect(0, 0, w, h))
-	if scale == 2 {
+	if scale > 1 {
 		draw.BiLinear.Scale(img, img.Rect, gray, r, draw.Src, nil)
 	} else {
 		draw.Draw(img, img.Rect, gray, r.Min, draw.Src)
 	}
+	if psm == "6" {
+		dark := 0
+		for _, p := range img.Pix {
+			if p < 128 {
+				dark++
+			}
+		}
+		if dark > len(img.Pix)/2 {
+			for i, p := range img.Pix {
+				img.Pix[i] = 255 - p
+			}
+		}
+	}
 	header := fmt.Sprintf("P5\n%d %d\n255\n", w, h)
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "tesseract", "stdin", "stdout", "-l", t.Language, "--psm", "11", "tsv")
+	cmd := exec.CommandContext(ctx, "tesseract", "stdin", "stdout", "-l", t.Language, "--psm", psm, "tsv")
 	cmd.Env = append(os.Environ(), "OMP_THREAD_LIMIT=2")
 	cmd.Stdin = bytes.NewReader(append([]byte(header), img.Pix...))
 	raw, err := cmd.Output()

@@ -4,7 +4,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 **默认打开服务总览。** 在控制台启动或停止本地 MCP，查看客户端、工具调用、采集帧率、串口和远程 KVM 状态。「近程桌面」打开视频与键鼠控制页，调试时可用 `-desktop` 直达。网络 KVM 仍在规划中。
 
-**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。OCR 依赖本地 Tesseract 以及相应语言包。后续继续验证视觉识别、人工接管与长时间稳定性。
+**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。OCR 依赖本地 Tesseract 以及相应语言包。后续继续验证视觉识别、人工接管与长时间稳定性。
 
 [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 

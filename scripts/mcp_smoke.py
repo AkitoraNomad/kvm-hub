@@ -53,7 +53,7 @@ class Client:
 def smoke(client):
     tools = {t["name"] for t in client.call("tools/list", {})["tools"]}
     print("tools", sorted(tools), flush=True)
-    assert {"kvm_status", "kvm_observe", "kvm_find_elements", "kvm_wait_change"} <= tools
+    assert {"kvm_status", "kvm_observe", "kvm_read", "kvm_find_elements", "kvm_wait_change"} <= tools
     resources = {r["uri"] for r in client.call("resources/list", {})["resources"]}
     assert resources == {"kvm://status", "kvm://observation/latest"}
     status = client.tool("kvm_status")["structuredContent"]
@@ -73,6 +73,17 @@ def smoke(client):
     print("change", d["changed"], "timeout", d.get("timed_out", False), flush=True)
     client.tool("kvm_wait_change", ok=False, frame_id="invalid")
     client.tool("kvm_observe", ok=False, roi=[-1,0,1,1])
+    if status["video"]["source"] == "image":
+        brief = client.tool("kvm_read", limit=256)["structuredContent"]
+        assert brief["source"] == "cache"
+        assert brief.get("text", "") == "\n".join(e["text"] for e in obs["elements"])
+        def size(obj):
+            return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode())
+        print("structured bytes", size(obs), "compact bytes", size(brief))
+        diff = client.tool("kvm_read", mode="diff")["structuredContent"]
+        assert diff["source"] == "diff" and not diff["change"]["changed"] and "text" not in diff
+        block = client.tool("kvm_read", mode="block", limit=2)["structuredContent"]
+        assert block["source"] == "ocr" and len(block.get("text", "").splitlines()) <= 2
     if obs["elements"]:
         query = obs["elements"][0]["text"]
         found = client.tool("kvm_find_elements", query=query)["structuredContent"]

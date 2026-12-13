@@ -66,3 +66,54 @@ func TestTSV(t *testing.T) {
 		t.Fatal(items)
 	}
 }
+
+func TestRegionCacheAndDiff(t *testing.T) {
+	p := &fake{}
+	v := New(nil, image.Rectangle{}, p)
+	img := image.NewGray(image.Rect(0, 0, 24, 24))
+	v.still = img
+	read := func(mode string) Observation {
+		t.Helper()
+		o, err := v.Read(t.Context(), []int{4, 4, 20, 20}, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	first := read("")
+	img.Pix[0]++
+	cached := read("")
+	if cached.ID == first.ID || !cached.Cached || p.calls != 1 {
+		t.Fatal(cached, p.calls)
+	}
+	img.Pix[img.PixOffset(5, 5)]++
+	if read("").Cached || p.calls != 2 {
+		t.Fatal("reused changed ROI")
+	}
+	if read("block").Cached || p.calls != 3 {
+		t.Fatal("reused different layout")
+	}
+	img.Pix[img.PixOffset(6, 6)] = 200
+	d := read("diff")
+	if d.Cached || len(d.Elements) != 0 || d.Change == nil || !d.Change.Changed || p.calls != 3 {
+		t.Fatal(d, p.calls)
+	}
+	if o := read("block"); o.Cached || len(o.Elements) != 1 || p.calls != 4 {
+		t.Fatal("cached a diff as OCR")
+	}
+	if _, e := v.Read(t.Context(), nil, "other"); e == nil {
+		t.Fatal("invalid mode")
+	}
+	if d.Dark || !readDarkROI(t, v) {
+		t.Fatal("incorrect dark region")
+	}
+}
+
+func readDarkROI(t *testing.T, v *Engine) bool {
+	t.Helper()
+	o, err := v.Read(t.Context(), []int{7, 7, 12, 12}, "diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o.Dark
+}

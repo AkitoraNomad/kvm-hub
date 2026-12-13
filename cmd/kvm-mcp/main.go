@@ -35,10 +35,14 @@ func run(ctx context.Context) error {
 	language := flag.String("ocr", "auto", "Tesseract language, e.g. chi_sim+eng")
 	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle serial device)")
 	images := flag.Bool("allow-images", false, "enable explicit screenshot requests")
+	desktop := flag.Bool("desktop-keys", false, "allow launcher, IDE shortcuts and Enter (can execute commands, requires -input control)")
 	flag.StringVar(&cfg.Area, "active", "", "active capture x,y,width,height")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments")
+	}
+	if *desktop && *input != "control" {
+		return fmt.Errorf("-desktop-keys requires -input control")
 	}
 	if *relay {
 		if flag.NFlag() != 1 {
@@ -80,10 +84,10 @@ func run(ctx context.Context) error {
 			time.Sleep(15 * time.Millisecond)
 		}
 	}
-	opts := mcp.Options{Images: *images}
+	opts := mcp.Options{Images: *images, DesktopKeys: *desktop}
 	if *input != "off" {
 		if !v.Status().Online {
-			return fmt.Errorf("input needs a live video stream")
+			return fmt.Errorf("input needs a live video stream; check device ownership or use -connect with an active GUI service")
 		}
 		b, e := hid.Open(cfg.Port)
 		if e != nil {

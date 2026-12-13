@@ -122,6 +122,13 @@ func TestControlMCP(t *testing.T) {
 		return o
 	}
 	first := observe("Open")
+	call("kvm_key_combo", false, map[string]any{"frame_id": first.ID, "keys": "ENTER"})
+	call("kvm_key_combo", false, map[string]any{"frame_id": first.ID, "keys": "ALT F2"})
+	call("kvm_read", true, map[string]any{"mode": "diff"})
+	diff, _ := engine.Latest()
+	call("kvm_click", false, map[string]any{"frame_id": diff.ID, "point": []int{12, 10}})
+	time.Sleep(160 * time.Millisecond)
+	first = observe("Open")
 	click := map[string]any{"frame_id": first.ID, "element_id": first.Elements[0].ID}
 	if r := call("kvm_click", true, click); !strings.Contains(r, "screen_changed") {
 		t.Fatal(r)
@@ -162,4 +169,58 @@ func TestControlMCP(t *testing.T) {
 		t.Fatal(d.cmds)
 	}
 	t.Log("observed Open → clicked → observed Name → typed → verified a; rejected replay and stale target; revoked active drag")
+}
+
+func TestDesktopKeysOptIn(t *testing.T) {
+	d := &desktop{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
+	go feed.Run(ctx, capture.Config{}, true, func() {})
+	v := vision.New(feed, image.Rectangle{}, d)
+	session := kvm.NewSession(d)
+	defer session.Close()
+	until(t, func() bool { return session.State().Ready && v.Status().Online })
+	g := New(v, Options{Input: session, DesktopKeys: true})
+	c, s := sdk.NewInMemoryTransports()
+	if _, e := g.server.Connect(ctx, s, nil); e != nil {
+		t.Fatal(e)
+	}
+	client, e := sdk.NewClient(&sdk.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, c, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer client.Close()
+	call := func(name string, args map[string]any, ok bool) {
+		t.Helper()
+		result, err := client.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+		if err != nil || result.IsError == ok {
+			t.Fatal(name, result, err)
+		}
+	}
+	call("kvm_read", map[string]any{"limit": 257}, false)
+	call("kvm_read", map[string]any{"mode": "diff"}, true)
+	o, _ := v.Latest()
+	if !g.status().DesktopKeys || o.Mode != "diff" {
+		t.Fatal(o)
+	}
+	call("kvm_key_combo", map[string]any{"frame_id": o.ID, "keys": "CTRL ALT DELETE"}, false)
+	call("kvm_key_combo", map[string]any{"frame_id": o.ID, "keys": "ENTER"}, true)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !slices.Contains(d.cmds, "KEY ENTER") {
+		t.Fatal(d.cmds)
+	}
+}
+
+func TestCompact(t *testing.T) {
+	o := vision.Observation{ID: "one", Cached: true, Elements: []vision.Element{{Text: "Open", Confidence: .92, Center: [2]int{12, 20}}, {Text: "Project"}}}
+	a := compact(o, readRequest{Limit: 1, Centers: true})
+	if !a.Truncated || a.Text != "12,20 92% Open" || a.Source != "cache" {
+		t.Fatal(a)
+	}
+	b := compact(o, readRequest{Limit: 2})
+	if b.Truncated || b.Text != "Open\nProject" {
+		t.Fatal(b)
+	}
 }

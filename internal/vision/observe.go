@@ -39,6 +39,9 @@ func region(b []int, active image.Rectangle) (image.Rectangle, error) {
 }
 
 type Observation struct {
+	Dark       bool      `json:"dark,omitempty"`
+	Mode       string    `json:"mode,omitempty"`
+	Cached     bool      `json:"cached,omitempty"`
 	ID         string    `json:"frame_id"`
 	Generation uint64    `json:"generation"`
 	Timestamp  time.Time `json:"timestamp"`
@@ -269,6 +272,38 @@ func (v *Engine) Latest() (Observation, bool) {
 	return rec.obs, true
 }
 func (v *Engine) Observe(ctx context.Context, roi []int) (Observation, error) {
+	return v.Read(ctx, roi, "")
+}
+
+func samePixels(a, b *image.Gray, r image.Rectangle) bool {
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		i, j := a.PixOffset(r.Min.X, y), b.PixOffset(r.Min.X, y)
+		if !bytes.Equal(a.Pix[i:i+r.Dx()], b.Pix[j:j+r.Dx()]) {
+			return false
+		}
+	}
+	return true
+}
+
+// Limited-range YUYV commonly represents black as 16. This flag describes
+// pixels only, not the power or lock state of the target.
+func darkRegion(g *image.Gray, r image.Rectangle) bool {
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		i := g.PixOffset(r.Min.X, y)
+		for _, v := range g.Pix[i : i+r.Dx()] {
+			if v > 24 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Read issues a fresh observation even when no recognition is requested.
+func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation, error) {
+	if mode != "" && mode != "block" && mode != "diff" {
+		return Observation{}, errors.New("expected default, block or diff mode")
+	}
 	select {
 	case v.ocr <- struct{}{}:
 		defer func() { <-v.ocr }()
@@ -286,18 +321,31 @@ func (v *Engine) Observe(ctx context.Context, roi []int) (Observation, error) {
 	b := s.Gray.Bounds()
 	o := Observation{ID: s.ID, Generation: s.Gen, Timestamp: s.At, Width: b.Dx(), Height: b.Dy(), ROI: box(r), Active: box(s.Active)}
 	prev := v.current()
+	o.Mode = mode
 	same := prev != nil && prev.sample.Gen == s.Gen && prev.sample.Gray.Bounds() == b
 	if same {
 		diff := Compare(prev.sample, s, r)
 		o.Change = &diff
 	}
-	if same && prev.obs.ROI == o.ROI && bytes.Equal(prev.sample.Gray.Pix, s.Gray.Pix) {
+	if mode == "diff" {
+		o.Elements = []Element{}
+		o.Dark = darkRegion(s.Gray, r)
+	} else if same && prev.obs.Mode == mode && prev.obs.ROI == o.ROI && samePixels(prev.sample.Gray, s.Gray, r) {
+		o.Cached = true
 		o.Elements = prev.obs.Elements
 		o.Hint = prev.obs.Hint
 		o.Truncated = prev.obs.Truncated
 	} else {
 		start := time.Now()
-		elements, e := v.provider.Recognize(ctx, s.Gray, r)
+		recognize := v.provider.Recognize
+		if mode == "block" {
+			if p, ok := v.provider.(interface {
+				RecognizeBlock(context.Context, *image.Gray, image.Rectangle) ([]Element, error)
+			}); ok {
+				recognize = p.RecognizeBlock
+			}
+		}
+		elements, e := recognize(ctx, s.Gray, r)
 		if e != nil {
 			return Observation{}, e
 		}

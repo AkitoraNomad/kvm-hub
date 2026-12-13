@@ -38,7 +38,7 @@ func (g *Gateway) cancelInput(close bool) {
 }
 
 type target struct {
-	FrameID   string `json:"frame_id" jsonschema:"Latest kvm_observe or kvm_find_elements frame_id, consumed once"`
+	FrameID   string `json:"frame_id" jsonschema:"Latest kvm_read, kvm_observe or kvm_find_elements frame_id, consumed once"`
 	ElementID string `json:"element_id,omitempty" jsonschema:"OCR element. Supply this OR point."`
 	Point     []int  `json:"point,omitempty" jsonschema:"[x,y] inside observed ROI in capture pixels"`
 }
@@ -57,7 +57,7 @@ type textInput struct {
 }
 type combo struct {
 	FrameID string `json:"frame_id"`
-	Keys    string `json:"keys" jsonschema:"TAB, SHIFT TAB, ESC, CTRL A, or a navigation key"`
+	Keys    string `json:"keys" jsonschema:"An allowed chord from the tool description"`
 }
 type response struct {
 	Acknowledged bool          `json:"acknowledged"`
@@ -101,10 +101,18 @@ func (g *Gateway) addActions() {
 		}
 		return g.act(ctx, "type", target{FrameID: a.FrameID}, nil, cmds)
 	})
-	tool(g, "kvm_key_combo", "Send an allowed navigation chord. Other shortcuts need the local operator.", false, func(ctx context.Context, a combo) (response, error) {
+	desc := "TAB, SHIFT TAB, ESC, CTRL A, arrows, HOME, END, PAGEUP, PAGEDOWN."
+	if g.options.DesktopKeys {
+		desc += " Also ENTER, ALT F2, ALT F12, CTRL SHIFT N, CTRL SHIFT A, CTRL F. Verify focus before submitting."
+	}
+	tool(g, "kvm_key_combo", desc, false, func(ctx context.Context, a combo) (response, error) {
 		keys := strings.ToUpper(strings.TrimSpace(a.Keys))
 		switch keys {
 		case "TAB", "SHIFT TAB", "ESC", "CTRL A", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PAGEUP", "PAGEDOWN":
+		case "ENTER", "ALT F2", "ALT F12", "CTRL SHIFT N", "CTRL SHIFT A", "CTRL F":
+			if !g.options.DesktopKeys {
+				return response{}, errors.New("requires explicit desktop key permission")
+			}
 		default:
 			return response{}, errors.New("not an allowed navigation chord")
 		}
@@ -201,6 +209,9 @@ func (g *Gateway) act(parent context.Context, kind string, t target, end []int, 
 	base, o, e := g.engine.Claim(t.FrameID)
 	if e != nil {
 		return res, e
+	}
+	if o.Mode == "diff" && (!g.options.DesktopKeys || g.options.MoveOnly) {
+		return res, errors.New("diff alone cannot authorize input without desktop key permission")
 	}
 	cmds, r, e := commands(o, kind, t, end, extra)
 	if e != nil {
