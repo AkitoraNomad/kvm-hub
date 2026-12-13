@@ -4,7 +4,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 **Linux 本地版已可运行。** 可用 `kvmctl` 单独检查采集和串口，也可在 MyGo 桌面端预览、截图和控制目标机。当前已经完成短时实机预览与串口自检，输入流程经过模拟测试。长时间运行、真机键鼠闭环和断线恢复仍待验收。
 
-**下一步优先开发 [Phase 3 · 本地 AI 与 MCP](ROADMAP.md#phase-3)。** 先让 Agent 通过本地 MCP 读取文字、元素坐标和画面变化，再接入键鼠操作、视觉验证与人工接管。P1/P2 实机验收与 358H 预览降耗并行推进，局域网推流和硬件编码后移。
+**下一步优先开发 [Phase 3 · 本地 AI 与 MCP](ROADMAP.md#phase-3)。** 先让 Agent 通过本地 MCP 读取文字、元素坐标和画面变化，再接入键鼠操作、视觉验证与人工接管。P1/P2 实机验收与预览长测并行推进，局域网推流和硬件编码后移。
 
 [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 
@@ -32,7 +32,9 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 从仓库根目录构建。使用 Go 1.27.3 或更新版本。桌面端需要 Linux 图形环境和可用的图形驱动，CLI 可在无头环境单独构建。请根据枚举结果替换设备路径，并确认当前会话对设备有读写权限。
 
 ```bash
-CGO_ENABLED=0 go build -o bin/ ./cmd/...
+# Linux Wayland 桌面版需要 C 编译器、pkg-config 和下列开发库
+pkg-config --modversion gtk+-3.0 wayland-client wayland-egl egl glesv2
+CGO_ENABLED=1 go build -o bin/ ./cmd/...
 ./bin/kvmctl devices
 ./bin/kvmctl status -device /dev/video4 -port /dev/ttyUSB0
 ./bin/kvm-hub -device /dev/video4 -port /dev/ttyUSB0
@@ -42,6 +44,14 @@ CGO_ENABLED=0 go build -o bin/ ./cmd/...
 2. 通过「设备与显示」选择分辨率、帧率、渲染路径、颜色和缩放。「应用并重连」会保存到 `$XDG_CONFIG_HOME/kvm-hub/settings.json`，默认位于 `~/.config/kvm-hub/`。命令行可覆盖已保存的设置。
 3. 用「校准」显示五个参考点。有黑边时用采集帧像素填写有效区域 `x,y,width,height`，也可传 `-active`。窗口留白和有效区域外的点击会被丢弃。截图以 PNG 保存到用户主目录。
 4. 点击「启用键鼠」后在画面内操作。**按 F10 或点击「释放控制」即可退出控制。** 要向目标发送 F10 或本地桌面拦截的组合键，请用控制工具栏。失焦、隐藏、最小化、切换设备、视频中断时撤销控制。恢复连接后需重新启用。
+
+### Wayland 快捷键锁定
+
+在原生 Wayland 的 GTK 3 窗口中点击「启用键鼠」，程序会为当前窗口和默认键盘请求[抑制桌面快捷键](https://wayland.app/protocols/keyboard-shortcuts-inhibit-unstable-v1)。看到 **「快捷键已锁定」** 后再使用 Super、Alt+Tab 等组合键。只有窗口获得焦点且持有控制权时才会申请。预览和后台窗口不监听全局键盘。
+
+- **F10** 始终用于本地退出控制。失焦、最小化、打开设置、设备断连或桌面撤销授权时释放控制。重新聚焦后需要再次点击「启用键鼠」。
+- 「等待桌面确认」和「快捷键未锁定」表示宿主仍可能响应组合键。桌面可以保留紧急退出等特定快捷键，必要时使用工具栏向目标发送。
+- 在 Wayland 会话中如果程序经 XWayland 启动，可用 `GDK_BACKEND=wayland ./bin/kvm-hub` 指定原生后端。X11 和 `CGO_ENABLED=0` 构建仍可用 MyGo 预览和普通键鼠透传，不提供 Wayland 锁定或独立视频层。
 
 ### 诊断与截图
 
@@ -62,13 +72,9 @@ CGO_ENABLED=0 go build -o bin/ ./cmd/...
 
 默认 `-render packed` 把 YUYV 两个像素装入一个四通道纹理单元，在 GPU 上解包和转换颜色。紧密排列的帧由位图直接持有 V4L2 映射，直到下一次更新。行尾有填充时逐行复制。仍有纹理上传开销。可选 `-render nv12` 和 `-render rgba`，MJPEG 使用 CPU 解码。色彩默认跟随驱动，可用 `-matrix 601|709` 和 `-range limited|full` 覆盖。
 
-在 358H + Arc B390、Wayland 2 倍缩放、大窗口、1080p60 采集下，连续预览短测 CPU 为 **23.74%**，默认跳过相同帧时为 **18.95%**。若更看重低占用，可限制预览刷新，采集仍保持全速。
+**Wayland 默认加速**　在 `packed`、`fit`、紧密排列 YUYV 下，桌面端优先将视频放在独立 EGL 子表面，顶部显示 `wayland-egl`。MyGo 仍管理窗口、键鼠和工具栏。打开设置、显示校准标记、切换到其他缩放方式或原生路径不可用时，自动使用 MyGo 绘制。勾选「仅 MyGo 渲染」或传入 `-mygo-only` 可单独关闭视频加速，快捷键锁定保持可用。
 
-```bash
-./bin/kvm-hub -device /dev/video4 -port /dev/ttyUSB0 -preview-fps 30
-```
-
-单独限制预览为 30 fps 的实测为 **12.48%**，出队到位图更新 P95 从 4.19 ms 增至 15.54 ms。100% 对应一个逻辑核。桌面内容会影响去重收益。详见[复现步骤及测量边界](DESKTOP_PERFORMANCE.md)。
+358H + Arc B390、KDE Wayland 2 倍缩放、1080p60、连续预览不限帧，两轮各 30 秒实测更新率均为 59.97 fps。进程 CPU 从 MyGo 的 **23.04%** 降至 Wayland EGL 的 **7.02%**，100% 对应一个逻辑核。监看场景仍可传入 `-preview-fps 30` 独立限制预览刷新。详见[复现步骤及测量边界](DESKTOP_PERFORMANCE.md)。
 
 ## 代码结构与测试
 
@@ -78,12 +84,17 @@ CGO_ENABLED=0 go build -o bin/ ./cmd/...
 | [hid](internal/hid/) | CH340 串口、协议校验、状态解析与 US 键盘映射 |
 | [kvm](internal/kvm/) | 输入租约、命令排序和合并、失联释放、视口与绝对坐标变换 |
 | [gui](internal/gui/) | MyGo 窗口、纹理、输入事件与性能测量 |
+| [wayland](internal/wayland/) | Linux 桌面原生扩展，处理快捷键抑制和 EGL 视频子表面 |
 | [settings](internal/settings/) | 配置校验与保存 |
 | [cmd](cmd/) | 桌面和 CLI 入口。CLI 不依赖 MyGo |
 
 ```bash
 CGO_ENABLED=0 go test ./...
-CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=1 go vet ./...
+# 只用合成画面的原生着色器测试
+sh internal/wayland/testdata/pixels.sh
+# 可选，在 Wayland 桌面短暂申请并释放快捷键锁定，验证视频层缩放与重建
+CGO_ENABLED=1 go run ./internal/wayland/testdata/probe
 # 可选，使用 Mesa 软件渲染和 EGL 比对 Shader 输出
 CGO_ENABLED=0 KVM_TEST_GL=1 LIBGL_ALWAYS_SOFTWARE=true go test -count=1 ./internal/gui
 # 竞态检测需要支持 cgo 的测试工具链
@@ -102,7 +113,7 @@ CGO_ENABLED=1 go test -race ./...
 
 同一时刻只有一个控制者能发送输入。节点只为有效控制者续期，失焦、断线或接管时停止续期并释放按键。AI 默认接收带帧编号的窗口、文字和控件坐标摘要，必要时再取局部图或全图。执行点击前要复核目标区域。
 
-Go 核心与桌面端优先保持 `CGO_ENABLED=0` 构建。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。正式应用使用[根模块](go.mod)，[视频原型](poc/mygo-video/go.mod)保留为独立模块，便于对照测试。
+核心和无头 CLI 继续支持纯 Go 构建（`CGO_ENABLED=0 go build -o bin/ ./cmd/kvmctl`）。桌面端使用 cgo 启用 Wayland 扩展，可用 `CGO_ENABLED=0 go build -o bin/ ./cmd/kvm-hub` 构建兼容版。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。正式应用使用[根模块](go.mod)，[视频原型](poc/mygo-video/go.mod)保留为独立模块，便于对照测试。
 
 ## 开发进度
 
