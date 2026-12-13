@@ -20,6 +20,7 @@ import (
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/settings"
+	"kvm-hub/internal/wayland"
 )
 
 type connection struct {
@@ -30,6 +31,7 @@ type connection struct {
 type app struct {
 	cfg, draft        settings.Settings
 	win               *mygo.Window
+	native            *wayland.Window
 	theme             *ui.Theme
 	feed              *capture.Feed
 	cancel            context.CancelFunc
@@ -137,6 +139,7 @@ func (a *app) connect() {
 func (a *app) shutdown() {
 	a.disconnect()
 	a.stopVideo()
+	a.native.Close()
 	if a.saving != nil {
 		fmt.Fprintln(os.Stderr, <-a.saving)
 	}
@@ -183,6 +186,10 @@ func (a *app) poll() {
 		}
 	}
 	s, e := a.feed.Status()
+	if a.input.lockState() == wayland.Inactive {
+		a.input.release()
+		a.notice = "桌面已解除快捷键锁定，已释放控制"
+	}
 	if a.input.lease != 0 && (e != nil || time.Since(s.Last) > 500*time.Millisecond || !a.input.session.Heartbeat(a.input.lease)) {
 		a.input.release()
 	}
@@ -338,6 +345,7 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) err
 	failed := duration > 0
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "KVM Hub", Width: cfg.WindowWidth, Height: cfg.WindowHeight, MinWidth: 880, MinHeight: 480, Content: ui.View(a.view)})
+		a.native = wayland.Open(a.win.NativeHandle())
 		a.win.OnBlur(a.input.release)
 		a.win.OnMinimize(a.input.release)
 		a.win.OnHide(a.input.release)

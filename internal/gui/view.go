@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"kvm-hub/internal/capture"
+	"kvm-hub/internal/wayland"
 )
 
 var (
@@ -76,7 +77,11 @@ func (a *app) view(c *ui.Context) {
 				if e != nil {
 					a.notice = e.Error()
 				} else {
-					a.input.lease = id
+					var lock wayland.ShortcutLock
+					if a.native != nil {
+						lock = a.native
+					}
+					a.input.begin(id, lock)
 					a.notice = ""
 				}
 			}
@@ -93,7 +98,14 @@ func (a *app) view(c *ui.Context) {
 					}
 				}
 				ui.Spacer(c)
-				label(c, "失焦自动释放")
+				switch a.input.lockState() {
+				case wayland.Active:
+					label(c, "快捷键已锁定 · F10 释放").TextColor(mint)
+				case wayland.Pending:
+					label(c, "等待桌面确认 · 快捷键尚未锁定")
+				default:
+					label(c, "快捷键未锁定 · 可用工具栏")
+				}
 			})
 		}
 		screen := ui.Box(c.Key("viewport")).FillWidth().Grow(1).Clip().Background(ui.Hex("#05070a"))

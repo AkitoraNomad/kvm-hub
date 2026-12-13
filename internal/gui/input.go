@@ -4,10 +4,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/wayland"
 )
 
 type input struct {
 	session    *kvm.Session
+	shortcuts  wayland.ShortcutLock
 	lease      kvm.Lease
 	x, y       int
 	positioned bool
@@ -15,7 +17,24 @@ type input struct {
 	buttons    [3]bool
 }
 
+func (i *input) begin(id kvm.Lease, lock wayland.ShortcutLock) {
+	i.lease = id
+	if lock != nil && lock.Inhibit() != wayland.Unavailable {
+		i.shortcuts = lock
+	}
+}
+
+func (i *input) lockState() wayland.LockState {
+	if i.shortcuts == nil {
+		return wayland.Unavailable
+	}
+	return i.shortcuts.State()
+}
+
 func (i *input) release() {
+	if i.shortcuts != nil {
+		i.shortcuts.Restore()
+	}
 	if i.session != nil && i.lease != 0 {
 		i.session.Release()
 	}
@@ -32,7 +51,7 @@ func (i *input) handle(ev ui.InputEvent, v kvm.Viewport) bool {
 	if i.lease == 0 {
 		return false
 	}
-	if ev.Canceled {
+	if ev.Canceled || i.lockState() == wayland.Inactive {
 		i.release()
 		return true
 	}

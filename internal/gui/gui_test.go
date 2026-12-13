@@ -17,6 +17,7 @@ import (
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/settings"
+	"kvm-hub/internal/wayland"
 )
 
 type bridge struct {
@@ -213,5 +214,54 @@ func TestControlWindow(t *testing.T) {
 	a.input.session.Close()
 	if !slices.Contains(b.log, "DOWN LEFT") || !slices.Contains(b.log, "UP LEFT") || !slices.Contains(b.log, "RELEASE") || a.input.lease != 0 {
 		t.Fatal(b.log, tt.Texts())
+	}
+}
+
+type mockLock struct {
+	state              wayland.LockState
+	requests, restores int
+}
+
+func (l *mockLock) Inhibit() wayland.LockState { l.requests++; return l.state }
+func (l *mockLock) State() wayland.LockState   { return l.state }
+func (l *mockLock) Restore()                   { l.restores++; l.state = wayland.Unavailable }
+
+func TestShortcutLock(t *testing.T) {
+	b := &bridge{}
+	s := kvm.NewSession(b)
+	defer s.Close()
+	end := time.Now().Add(time.Second)
+	for !s.State().Ready && time.Now().Before(end) {
+		time.Sleep(time.Millisecond)
+	}
+	id, e := s.Acquire("local")
+	if e != nil {
+		t.Fatal(e)
+	}
+	l := &mockLock{state: wayland.Pending}
+	i := input{session: s}
+	i.begin(id, l)
+	if i.lockState() != wayland.Pending || l.requests != 1 {
+		t.Fatal(l)
+	}
+	l.state = wayland.Active
+	for _, kind := range []ui.InputKind{ui.InputKeyDown, ui.InputKeyUp} {
+		i.handle(ui.InputEvent{Kind: kind, Code: ui.CodeSuperLeft}, kvm.Viewport{})
+	}
+	for time.Now().Before(end) {
+		b.mu.Lock()
+		ok := slices.Contains(b.log, "KEYUP #227")
+		b.mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	l.state = wayland.Inactive
+	i.handle(ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeKeyA}, kvm.Viewport{})
+	i.release()
+	s.Close()
+	if i.lease != 0 || l.restores != 1 || !slices.Equal(b.log, []string{"KEYDOWN #227", "KEYUP #227", "RELEASE"}) {
+		t.Fatal(l, b.log)
 	}
 }
