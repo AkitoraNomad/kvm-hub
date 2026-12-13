@@ -1,0 +1,178 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"golang.org/x/sys/unix"
+	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
+	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/settings"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const usage = "kvmctl devices | status | probe [-duration 30s] | snapshot [-o file.png] | hid [-port path] CMD ... | test-corners [-port path]"
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if e := run(ctx, os.Args[1:]); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+}
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	if args[0] == "devices" {
+		for _, v := range capture.Devices() {
+			fmt.Println(v.Path, v.Name, v.Formats)
+		}
+		for _, v := range hid.Ports() {
+			fmt.Println(v, "CH340")
+		}
+		return nil
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Println(usage)
+		return nil
+	}
+	if !slices.Contains([]string{"status", "probe", "snapshot", "hid", "test-corners"}, args[0]) {
+		return errors.New(usage)
+	}
+	cfg := settings.Defaults()
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	cfg.Flags(fs)
+	path := fs.String("o", "snapshot.png", "new PNG or JPEG file")
+	duration := fs.Duration("duration", 10*time.Second, "probe duration")
+	count := fs.Int("count", 1, "number of PING samples")
+	if e := fs.Parse(args[1:]); e != nil {
+		return e
+	}
+	if e := cfg.Validate(); e != nil {
+		return e
+	}
+	switch args[0] {
+	case "snapshot", "probe":
+		c, e := capture.Open(cfg.Video)
+		if e != nil {
+			return e
+		}
+		defer c.Close()
+		fmt.Println(c.Format)
+		if args[0] == "snapshot" {
+			for i := 0; i < 8; i++ {
+				f, e := c.Next(ctx)
+				if e != nil {
+					return e
+				}
+				if i == 7 {
+					shot := f.Clone()
+					f.Release()
+					defer shot.Release()
+					return shot.Save(*path)
+				}
+				f.Release()
+			}
+		}
+		start := time.Now()
+		cpu := cpuTime()
+		var stats capture.Stats
+		for time.Since(start) < *duration {
+			f, e := c.Next(ctx)
+			if e != nil {
+				if ctx.Err() != nil {
+					break
+				}
+				return e
+			}
+			stats.Observe(f)
+			f.Release()
+		}
+		fps, driver := stats.Rates()
+		fmt.Printf("frames=%d invalid=%d gaps=%d repeated=%d backwards=%d fps=%.3f driver_fps=%.3f cpu=%.2f%%\n", stats.Frames, c.Invalid, stats.Gaps, stats.Repeated, stats.Backwards, fps, driver, (cpuTime()-cpu)*100/time.Since(start).Seconds())
+		return nil
+	case "status":
+		c, e := capture.Open(cfg.Video)
+		if e == nil {
+			fmt.Println(c.Format)
+			c.Close()
+		} else {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		if cfg.Port == "off" {
+			return e
+		}
+	}
+	b, e := hid.Open(cfg.Port)
+	if e != nil {
+		return e
+	}
+	defer b.Close()
+	st, e := hid.ReadStatus(b)
+	if e != nil {
+		return e
+	}
+	switch args[0] {
+	case "status":
+		fmt.Println(st)
+		return nil
+	case "test-corners":
+		if !st.Released() || st.USB != 1 {
+			return errors.New("HID not ready")
+		}
+		for _, p := range [][2]int{{0, 0}, {32767, 0}, {32767, 32767}, {0, 32767}, {16384, 16384}} {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			cmd := kvm.Move(p[0], p[1])
+			fmt.Println(cmd)
+			if _, e = b.Command(cmd); e != nil {
+				return e
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(700 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	cmd := strings.Join(fs.Args(), " ")
+	if *count < 1 || *count > 10000 || *count != 1 && cmd != "PING" {
+		return errors.New("only PING can be repeated (1–10000)")
+	}
+	var times []time.Duration
+	for i := 0; i < *count; i++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		t := time.Now()
+		line, e := b.Command(cmd)
+		if e != nil {
+			return e
+		}
+		times = append(times, time.Since(t))
+		if *count == 1 {
+			fmt.Println(line)
+		}
+	}
+	if *count > 1 {
+		slices.Sort(times)
+		fmt.Printf("PING n=%d p50=%v p95=%v\n", *count, times[(*count-1)/2], times[(*count*95-1)/100])
+	}
+	return nil
+}
+func cpuTime() float64 {
+	var u unix.Rusage
+	unix.Getrusage(unix.RUSAGE_SELF, &u)
+	return float64(u.Utime.Nano()+u.Stime.Nano()) / 1e9
+}
