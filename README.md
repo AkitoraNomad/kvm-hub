@@ -2,9 +2,9 @@
 
 KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模拟 USB 键盘和绝对坐标鼠标。目标机无需安装软件。项目先实现本地窗口控制，再将同一套设备和会话能力提供给局域网客户端与 AI Agent。
 
-**当前可用的是 [ESP32-S3 键鼠桥](esp32-s3/README.md) 和 [MyGo 视频预览原型](poc/mygo-video/)。** 两者可独立运行。统一的 Go 会话、窗口内键鼠透传、网络服务和 MCP 仍在规划中。
+**Linux 本地版已可运行。** 可用 `kvmctl` 单独检查采集和串口，也可在 MyGo 桌面端预览、截图和控制目标机。当前已经完成短时实机预览与串口自检，输入流程经过模拟测试。长时间运行、真机键鼠闭环和断线恢复仍待验收。局域网服务与 MCP 见后续计划。
 
-[快速验证](#quickstart) · [视频性能报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
+[快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 
 ## 硬件连接
 
@@ -25,52 +25,68 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 <a id="quickstart"></a>
 
-## 快速验证
+## 快速运行
 
-以下命令均从仓库根目录执行。视频和串口可分别测试，默认命令不会向目标机发送键鼠动作。
-
-### 查看已有结果
-
-只需 Python 3，无需硬件或图形桌面。
+从仓库根目录构建。使用 Go 1.27.3 或更新版本。桌面端需要 Linux 图形环境和可用的图形驱动，CLI 可在无头环境单独构建。请根据枚举结果替换设备路径，并确认当前会话对设备有读写权限。
 
 ```bash
-python3 poc/mygo-video/summary.py poc/mygo-video/results/live/metrics.jsonl
+CGO_ENABLED=0 go build -o bin/ ./cmd/...
+./bin/kvmctl devices
+./bin/kvmctl status -device /dev/video4 -port /dev/ttyUSB0
+./bin/kvm-hub -device /dev/video4 -port /dev/ttyUSB0
 ```
 
-### 运行 MyGo 视频预览
+1. 窗口默认只预览。完全禁用串口请传 `-port off`。连接串口时程序会检查目标 USB 状态并清理残留的按键。启动后先核对设备、画面和 `USB 1`。
+2. 通过「设备与显示」选择分辨率、帧率、渲染路径、颜色和缩放。「应用并重连」会保存到 `$XDG_CONFIG_HOME/kvm-hub/settings.json`，默认位于 `~/.config/kvm-hub/`。命令行可覆盖已保存的设置。
+3. 用「校准」显示五个参考点。有黑边时用采集帧像素填写有效区域 `x,y,width,height`，也可传 `-active`。窗口留白和有效区域外的点击会被丢弃。截图以 PNG 保存到用户主目录。
+4. 点击「启用键鼠」后在画面内操作。**按 F10 或点击「释放控制」即可退出控制。** 要向目标发送 F10 或本地桌面拦截的组合键，请用控制工具栏。失焦、隐藏、最小化、切换设备、视频中断时撤销控制。恢复连接后需重新启用。
 
-需要 Linux amd64 图形桌面、Go 1.27.3 或更新版本、Bash、Python 3，以及可读写的 V4L2 视频节点。首次构建需要能下载 Go 模块或已有依赖缓存。用 `v4l2-ctl` 确认节点支持逐行扫描的 1920×1080 YUYV，按实际编号调整命令。
+### 诊断与截图
+
+使用相同设备前请先关闭占用它的窗口。以下命令不产生键鼠动作。截图包含目标桌面内容，写入新文件。
 
 ```bash
-v4l2-ctl --list-devices
-v4l2-ctl -d /dev/video4 --list-formats-ext
-DEVICE=/dev/video4 ./poc/mygo-video/run.sh
+./bin/kvmctl probe -device /dev/video4 -duration 30s
+./bin/kvmctl snapshot -device /dev/video4 -o desktop.png
+./bin/kvmctl hid -port /dev/ttyUSB0 -count 50 PING
+./bin/kvmctl hid -port /dev/ttyUSB0 STATUS
 ```
 
-脚本依次打开 RGBA、NV12、Packed 三个预览窗口。每组默认预热 3 秒、计时 30 秒，请保持窗口可见。报告、JSON 和渲染日志写入 `poc/mygo-video/results-*/`，脚本不保存桌面图像。设置 `HEADLESS=1` 可只测采集和预处理。离线回放及测试命令见[性能报告](MYGO_VIDEO_POC.md)。
+串口可通过 `-port` 或 `S3_PORT` 指定，支持 `/dev/serial/by-id/` 下的稳定路径。`USB=1` 表示目标侧已就绪，空闲时应看到 `BUTTONS=0 MODS=0 KEYS=0 PENDING=0`。固件的 `POS` 只记录板子报告的位置。
 
-### 检查 ESP32-S3
+`test-corners` 会实际移动光标到四角和中心，`type-us` 会按美式键盘布局输入 ASCII，`hid` 可发送单条[协议命令](esp32-s3/PROTOCOL.md#commands)。请在专用测试桌面执行。单条诊断命令没有桌面会话的长按续期。
 
-需要有串口读写权限，以及装有 pyserial 的 Python 3 环境。安装方法见[串口使用指南](esp32-s3/PROTOCOL.md#connect)。
+## 视频性能
+
+默认 `-render packed` 把 YUYV 两个像素装入一个四通道纹理单元，在 GPU 上解包和转换颜色。紧密排列的帧由位图直接持有 V4L2 映射，直到下一次更新。行尾有填充时逐行复制。仍有纹理上传开销。可选 `-render nv12` 和 `-render rgba`，MJPEG 使用 CPU 解码。色彩默认跟随驱动，可用 `-matrix 601|709` 和 `-range limited|full` 覆盖。
+
+在 358H + Arc B390、Wayland 2 倍缩放、大窗口、1080p60 采集下，连续预览短测 CPU 为 **23.74%**，默认跳过相同帧时为 **18.95%**。若更看重低占用，可限制预览刷新，采集仍保持全速。
 
 ```bash
-./esp32-s3/hidctl -p /dev/ttyUSB0 PING
-./esp32-s3/hidctl -p /dev/ttyUSB0 STATUS
+./bin/kvm-hub -device /dev/video4 -port /dev/ttyUSB0 -preview-fps 30
 ```
 
-`OK PONG` 表示串口握手成功。`USB=1` 表示目标侧 USB 已就绪。开始控制前应确认 `BUTTONS=0 MODS=0 KEYS=0 PENDING=0`。固件记录的 `POS` 无法反映其他鼠标移动后的真实光标位置。
+单独限制预览为 30 fps 的实测为 **12.48%**，出队到位图更新 P95 从 4.19 ms 增至 15.54 ms。100% 对应一个逻辑核。桌面内容会影响去重收益。详见[复现步骤及测量边界](DESKTOP_PERFORMANCE.md)。
 
-## 视频选型
+## 代码结构与测试
 
-在 Intel Core Ultra X7 358H、Arc B390、Wayland、MyGo v0.11.1 上，三条路径都使用了 GPU 渲染器。采集卡协商为 1080p60 YUYV，每条路径实测一次，每次计时 30 秒。
+| 目录 | 职责 |
+| --- | --- |
+| [capture](internal/capture/) | Linux V4L2、设备模式、帧引用计数与最新帧、截图和亮度差分 |
+| [hid](internal/hid/) | CH340 串口、协议校验、状态解析与 US 键盘映射 |
+| [kvm](internal/kvm/) | 输入租约、命令排序和合并、失联释放、视口与绝对坐标变换 |
+| [gui](internal/gui/) | MyGo 窗口、纹理、输入事件与性能测量 |
+| [settings](internal/settings/) | 配置校验与保存 |
+| [cmd](cmd/) | 桌面和 CLI 入口。CLI 不依赖 MyGo |
 
-| 路径 | 出队到位图更新 P95 | 进程 CPU | 峰值 RSS | 计划用途 |
-| --- | ---: | ---: | ---: | --- |
-| Packed YUYV + Shader | **4.89 ms** | **26.2%** | 226.4 MiB | 本地 YUYV 预览首选，保留 4:2:2 |
-| NV12 + `UpdateYUV` | 6.32 ms | 33.1% | **203.5 MiB** | 兼容路径，便于复用 4:2:0 视频帧 |
-| CPU 转 RGBA | 9.97 ms | 54.5% | 253.4 MiB | 颜色对照与回退 |
-
-CPU 100% 对应一个逻辑核。取帧计时截止到 MyGo 更新位图，未覆盖显示器出光和键鼠反馈。Packed 仍需一次 CPU 复制。部分窗口更新计数略超 60 次/秒，驱动声明的 BT.601 与原型固定使用的 BT.709 也有差异。下一步将复核时钟、色彩和长时间稳定性。详见[实机数据与限制](MYGO_VIDEO_POC.md)。
+```bash
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go vet ./...
+# 可选，使用 Mesa 软件渲染和 EGL 比对 Shader 输出
+CGO_ENABLED=0 KVM_TEST_GL=1 LIBGL_ALWAYS_SOFTWARE=true go test -count=1 ./internal/gui
+# 竞态检测需要支持 cgo 的测试工具链
+CGO_ENABLED=1 go test -race ./...
+```
 
 ## 目标架构
 
@@ -84,7 +100,7 @@ CPU 100% 对应一个逻辑核。取帧计时截止到 MyGo 更新位图，未�
 
 同一时刻只有一个控制者能发送输入。节点只为有效控制者续期，失焦、断线或接管时停止续期并释放按键。AI 默认接收带帧编号的窗口、文字和控件坐标摘要，必要时再取局部图或全图。执行点击前要复核目标区域。
 
-Go 核心与桌面端优先保持 `CGO_ENABLED=0` 构建。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。当前 Go 模块位于 [poc/mygo-video/](poc/mygo-video/go.mod)，正式应用目录将在 Phase 1 建立。
+Go 核心与桌面端优先保持 `CGO_ENABLED=0` 构建。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。正式应用使用[根模块](go.mod)，[视频原型](poc/mygo-video/go.mod)保留为独立模块，便于对照测试。
 
 ## 开发进度
 
@@ -92,8 +108,8 @@ Go 核心与桌面端优先保持 `CGO_ENABLED=0` 构建。图形驱动、厂商
 | --- | --- | --- |
 | 0 | ESP32-S3 固件、串口协议和参考客户端 | 已完成 |
 | 0.5 | MyGo 三种预览路径对比 | 已完成短时验证 |
-| 1 | Go 采集、HID、会话与 `kvmctl` | 下一步 |
-| 2 | MyGo 窗口内近程控制 | 计划中 |
+| 1 | Go 采集、HID、会话与 `kvmctl` | 已实现，待长测与实机输入验收 |
+| 2 | MyGo 窗口内近程控制 | 已实现，待闭环与稳定性验收 |
 | 2.5 | 局域网 WebRTC 和硬件编码原型 | 计划中 |
 | 3 | MCP、视觉感知与人工接管 | 计划中 |
 | 4+ | 嵌入式适配、多节点和跨平台扩展 | 计划中 |
