@@ -41,6 +41,12 @@ func (a *app) view(c *ui.Context) {
 		a.image()
 	}
 	online := err == nil && !s.Last.IsZero() && time.Since(s.Last) < 500*time.Millisecond && a.preview.format.Width > 0
+	a.preview.native = nil
+	if online && !a.panel && !a.cfg.MyGoOnly && !c.WindowHidden() {
+		a.preview.native = a.native
+	} else {
+		a.preview.detach()
+	}
 	if !online {
 		a.input.release()
 	}
@@ -50,7 +56,7 @@ func (a *app) view(c *ui.Context) {
 		bar(c).Children(func() {
 			ui.Text(c, "KVM HUB").Bold().FontSize(15).TextColor(mint)
 			if online {
-				label(c, fmt.Sprintf("%dx%d   %s   /   %s   BT.%s", s.Width, s.Height, s.Pixel, a.preview.mode, s.Matrix))
+				label(c, fmt.Sprintf("%dx%d   %s   /   %s   BT.%s", s.Width, s.Height, s.Pixel, a.preview.backend(), s.Matrix))
 			} else {
 				label(c, "等待视频")
 			}
@@ -213,6 +219,7 @@ func (a *app) settings(c *ui.Context) {
 		label(c, "预览上限 (0 不限)")
 		ui.Select(c, &a.limit, []string{"0", "60", "50", "30", "24", "15"}).Width(74)
 		ui.Checkbox(c, &d.Continuous, "连续更新")
+		ui.Checkbox(c, &d.MyGoOnly, "仅 MyGo 渲染")
 	})
 	bar(c).Wrap().Children(func() {
 		label(c, "有效区域")

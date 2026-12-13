@@ -17,7 +17,7 @@ type Settings struct {
 	PreviewFPS                int
 	Video                     capture.Config
 	Port, Render, Fit, Area   string
-	Continuous                bool
+	Continuous, MyGoOnly      bool
 	WindowWidth, WindowHeight int
 }
 

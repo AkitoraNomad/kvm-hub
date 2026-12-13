@@ -2,6 +2,7 @@ package gui
 
 import (
 	"image"
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -9,6 +10,7 @@ import (
 
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/wayland"
 )
 
 // Nearest lookup is performed on YUYV pairs, never interpolate across
@@ -29,6 +31,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 type preview struct {
 	grid                bool
+	native              *wayland.Window
+	layer               *wayland.Layer
+	layerRect           image.Rectangle
+	failed              bool
 	bitmap              *ui.Bitmap
 	fx                  *shader.Shader
 	options             shader.Options
@@ -45,6 +51,7 @@ type preview struct {
 }
 
 func (p *preview) clear() {
+	p.detach()
 	if p.held != nil {
 		// Detach the borrowed mmap before releasing it, even on disconnect.
 		p.bitmap.Update(image.NewRGBA(image.Rect(0, 0, 1, 1)))
@@ -61,6 +68,10 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 	}
 	if p.bitmap == nil {
 		p.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	}
+	if f.Format != p.format || f.Generation != p.generation || mode != p.mode {
+		p.detach()
+		p.failed = false
 	}
 	idx := 1 - p.index
 	w, h := f.Width, f.Height
@@ -125,6 +136,55 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 	return nil
 }
 
+func (p *preview) backend() string {
+	if p.layer != nil {
+		return "wayland-egl"
+	}
+	return p.mode
+}
+
+func (p *preview) detach() {
+	if p.layer != nil {
+		p.layer.Close()
+		p.layer = nil
+	}
+}
+
+func (p *preview) present() bool {
+	r := p.layerRect
+	if p.held != nil && p.layer.Present(p.held.Data, p.format.Coefficients(), p.format.Full, r.Min.X, r.Min.Y, r.Dx(), r.Dy()) {
+		return true
+	}
+	p.detach()
+	p.failed = true
+	return false
+}
+
+func (p *preview) drawLayer(rect ui.Rect) bool {
+	if p.native == nil || p.failed || p.grid || p.held == nil || p.viewport.Mode != "fit" {
+		p.detach()
+		return false
+	}
+	round := func(x float32) int { return int(math.Round(float64(x))) }
+	r := image.Rect(round(rect.X), round(rect.Y), round(rect.X+rect.W), round(rect.Y+rect.H))
+	if r.Empty() {
+		p.detach()
+		return false
+	}
+	if p.layer != nil && r == p.layerRect {
+		return true
+	}
+	if p.layer == nil {
+		p.layer = p.native.NewLayer(p.format.Width, p.format.Height)
+		if p.layer == nil {
+			p.failed = true
+			return false
+		}
+	}
+	p.layerRect = r
+	return p.present()
+}
+
 func (p *preview) draw(pt *ui.Painter, r ui.Rect) {
 	if p.bitmap == nil || p.format.Width == 0 {
 		return
@@ -133,6 +193,9 @@ func (p *preview) draw(pt *ui.Painter, r ui.Rect) {
 	v.W, v.H, v.Scale, v.Frame = r.W, r.H, pt.Scale(), image.Pt(p.format.Width, p.format.Height)
 	x, y, w, h := v.Rect()
 	rect := ui.Rect{X: r.X + x, Y: r.Y + y, W: w, H: h}
+	if p.drawLayer(rect) {
+		return
+	}
 	if p.mode == "packed" {
 		p.fx.Draw(pt, rect, p.options)
 	} else {

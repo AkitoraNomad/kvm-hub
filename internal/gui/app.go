@@ -67,10 +67,14 @@ func (a *app) startVideo() {
 	a.preview.viewport.Active, _ = a.cfg.Active()
 	a.preview.viewport.Mode = a.cfg.Fit
 	a.refresh.Store(true)
+	notify := a.win.Invalidate
+	if a.native != nil && !a.cfg.MyGoOnly && a.cfg.Render == "packed" && a.cfg.Fit == "fit" {
+		notify = a.videoNotifier(ctx)
+	}
 	go func(feed *capture.Feed, cfg settings.Settings, done chan struct{}) {
 		defer close(done)
 		if cfg.PreviewFPS == 0 {
-			feed.Run(ctx, cfg.Video, !cfg.Continuous, a.win.Invalidate)
+			feed.Run(ctx, cfg.Video, !cfg.Continuous, notify)
 			return
 		}
 		// Coalesce notifications separately from capture: the GUI consumes the
@@ -88,7 +92,7 @@ func (a *app) startVideo() {
 				case <-t.C:
 					if dirty.Swap(false) {
 						a.refresh.Store(true)
-						a.win.Invalidate()
+						notify()
 					}
 				}
 			}
@@ -96,6 +100,41 @@ func (a *app) startVideo() {
 		feed.Run(ctx, cfg.Video, !cfg.Continuous, func() { dirty.Store(true) })
 		<-finished
 	}(a.feed, a.cfg, a.videoDone)
+}
+
+// A dedicated layer needs no MyGo layout or parent repaint for each frame.
+// Never wait for the main thread from the capture worker: stopVideo joins it.
+func (a *app) videoNotifier(ctx context.Context) func() {
+	dirty := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-dirty:
+				mygo.RunOnMain(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					if a.preview.layer != nil {
+						if _, err := a.feed.Status(); err == nil {
+							a.image()
+							if a.preview.layer != nil {
+								return
+							}
+						}
+					}
+					a.win.Invalidate()
+				})
+			}
+		}
+	}()
+	return func() {
+		select {
+		case dirty <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (a *app) stopVideo() {
@@ -217,6 +256,10 @@ func (a *app) image() {
 		a.input.release()
 		a.notice = err.Error()
 		return
+	}
+	if a.preview.layer != nil {
+		a.preview.present()
+		a.preview.latency = time.Since(f.At)
 	}
 	if a.bench != nil {
 		a.bench.record(a.preview.latency)
@@ -347,9 +390,10 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) err
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "KVM Hub", Width: cfg.WindowWidth, Height: cfg.WindowHeight, MinWidth: 880, MinHeight: 480, Content: ui.View(a.view)})
 		a.native = wayland.Open(a.win.NativeHandle())
 		a.win.OnBlur(a.input.release)
-		a.win.OnMinimize(a.input.release)
-		a.win.OnHide(a.input.release)
-		a.win.OnClosed(func() { a.input.release(); cancel() })
+		hide := func() { a.input.release(); a.preview.detach() }
+		a.win.OnMinimize(hide)
+		a.win.OnHide(hide)
+		a.win.OnClosed(func() { hide(); cancel() })
 		a.startVideo()
 		if duration == 0 {
 			a.connect()
@@ -379,7 +423,7 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) err
 							a.bench = &measurement{start: time.Now(), cpu: cpu(), frames: s.Frames}
 						} else if a.bench != nil && time.Since(a.bench.start) >= duration {
 							s, e := a.feed.Status()
-							fmt.Printf("mode=%s continuous=%t limit=%d viewport=%.0fx%.0f scale=%.2f ", a.preview.mode, cfg.Continuous, cfg.PreviewFPS, a.preview.viewport.W, a.preview.viewport.H, a.preview.viewport.Scale)
+							fmt.Printf("mode=%s continuous=%t limit=%d viewport=%.0fx%.0f scale=%.2f ", a.preview.backend(), cfg.Continuous, cfg.PreviewFPS, a.preview.viewport.W, a.preview.viewport.H, a.preview.viewport.Scale)
 							a.bench.report(s)
 							failed = e != nil || s.Frames <= a.bench.frames || a.preview.frames == 0 || cfg.Continuous && len(a.bench.times) == 0
 							cancel()

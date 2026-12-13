@@ -198,6 +198,12 @@ func TestControlWindow(t *testing.T) {
 	if a.input.lease == 0 {
 		t.Fatal("not active", tt.Texts())
 	}
+	lock := &mockLock{state: wayland.Active}
+	a.input.shortcuts = lock
+	tt.CodeDown(ui.Super, ui.CodeSuperLeft)
+	tt.CodeUp(0, ui.CodeSuperLeft)
+	tt.CodeDown(ui.Super, ui.CodeSuperRight)
+	tt.CodeUp(0, ui.CodeSuperRight)
 	tt.Press(552, 320)
 	tt.Move(580, 310)
 	tt.Release(580, 310)
@@ -212,6 +218,9 @@ func TestControlWindow(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyF10)
 	a.input.session.Close()
+	if lock.restores != 1 || len(b.log) < 4 || !slices.Equal(b.log[:4], []string{"KEYDOWN #227", "KEYUP #227", "KEYDOWN #231", "KEYUP #231"}) {
+		t.Fatal("Super/F10", lock, b.log)
+	}
 	if !slices.Contains(b.log, "DOWN LEFT") || !slices.Contains(b.log, "UP LEFT") || !slices.Contains(b.log, "RELEASE") || a.input.lease != 0 {
 		t.Fatal(b.log, tt.Texts())
 	}

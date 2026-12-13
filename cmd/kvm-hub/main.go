@@ -21,6 +21,7 @@ func main() {
 	cfg.Flags(flag.CommandLine)
 	flag.IntVar(&cfg.WindowWidth, "window-width", cfg.WindowWidth, "initial width in DIPs")
 	flag.IntVar(&cfg.WindowHeight, "window-height", cfg.WindowHeight, "initial height in DIPs")
+	flag.BoolVar(&cfg.MyGoOnly, "mygo-only", cfg.MyGoOnly, "disable Wayland video layer (keep shortcut inhibition)")
 	flag.StringVar(&cfg.Render, "render", cfg.Render, "packed, nv12 or rgba")
 	flag.StringVar(&cfg.Fit, "fit", cfg.Fit, "fit, fill or 1:1")
 	flag.StringVar(&cfg.Area, "active", cfg.Area, "active x,y,width,height")
