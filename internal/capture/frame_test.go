@@ -30,8 +30,15 @@ func TestFrame(t *testing.T) {
 	}
 	v := f.Clone()
 	v.Data[8] = 0
-	if f.ChangeBounds(v, 1, 0) != image.Rect(0, 1, 1, 2) {
+	if box, ratio := f.Changes(v, 1, 0); box != image.Rect(0, 1, 1, 2) || ratio != .25 {
 		t.Fatal("diff")
+	}
+	if box, ratio := f.Changes(v, 1, 63); !box.Empty() || ratio != 0 {
+		t.Fatal("diff threshold")
+	}
+	v.Generation++
+	if box, ratio := f.Changes(v, 1, 63); box != img.Rect || ratio != 1 {
+		t.Fatal("switched streams")
 	}
 }
 

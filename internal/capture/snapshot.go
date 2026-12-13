@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"fmt"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -9,6 +10,10 @@ import (
 )
 
 func (f *Frame) Save(path string) error {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
+		return fmt.Errorf("snapshot requires a .png, .jpg or .jpeg extension")
+	}
 	img, err := f.RGBA(nil)
 	if err != nil {
 		return err
@@ -17,7 +22,7 @@ func (f *Frame) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	if strings.ToLower(filepath.Ext(path)) == ".png" {
+	if ext == ".png" {
 		err = png.Encode(file, img)
 	} else {
 		err = jpeg.Encode(file, img, &jpeg.Options{Quality: 95})

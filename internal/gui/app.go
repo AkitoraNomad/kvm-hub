@@ -35,6 +35,7 @@ type app struct {
 	cancel            context.CancelFunc
 	opening           chan connection
 	videoDone         chan struct{}
+	saving            chan string
 	bridge            *hid.Bridge
 	input             input
 	preview           preview
@@ -136,6 +137,9 @@ func (a *app) connect() {
 func (a *app) shutdown() {
 	a.disconnect()
 	a.stopVideo()
+	if a.saving != nil {
+		fmt.Fprintln(os.Stderr, <-a.saving)
+	}
 	if a.opening != nil {
 		if b := (<-a.opening).bridge; b != nil {
 			b.Close()
@@ -151,6 +155,11 @@ func (a *app) state() kvm.State {
 }
 
 func (a *app) poll() {
+	select {
+	case a.notice = <-a.saving:
+		a.saving = nil
+	default:
+	}
 	select {
 	case res := <-a.opening:
 		a.opening = nil
@@ -208,6 +217,9 @@ func (a *app) image() {
 }
 
 func (a *app) snapshot() {
+	if a.saving != nil {
+		return
+	}
 	f, _ := a.feed.Latest(0)
 	if f == nil {
 		return
@@ -221,17 +233,16 @@ func (a *app) snapshot() {
 		return
 	}
 	path := filepath.Join(dir, "kvm-"+time.Now().Format("20060102-150405.000")+".png")
-	go func() {
+	// Bound snapshot memory independently of capture rate and disk throughput.
+	a.saving = make(chan string, 1)
+	go func(result chan<- string) {
 		defer shot.Release()
-		err := shot.Save(path)
-		a.win.Update(func() {
-			if err != nil {
-				a.notice = err.Error()
-			} else {
-				a.notice = "已保存 " + path
-			}
-		})
-	}()
+		if err := shot.Save(path); err != nil {
+			result <- err.Error()
+			return
+		}
+		result <- "已保存 " + path
+	}(a.saving)
 }
 
 func (a *app) edit() {

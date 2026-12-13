@@ -64,7 +64,7 @@ func (a *app) view(c *ui.Context) {
 			if ui.Button(c, "校准").Selected(a.preview.grid).Disabled(!online).KeepFocus().Clicked() {
 				a.preview.grid = !a.preview.grid
 			}
-			if ui.Button(c, "截图").Disabled(!online).KeepFocus().Clicked() {
+			if ui.Button(c, "截图").Disabled(!online || a.saving != nil).KeepFocus().Clicked() {
 				a.snapshot()
 			}
 			if control {

@@ -70,25 +70,29 @@ func (f *Frame) Clone() *Frame {
 	return v
 }
 
-// ChangeBounds samples luma only. Coordinates are in the captured frame.
-func (f *Frame) ChangeBounds(prev *Frame, step, threshold int) image.Rectangle {
+// Changes samples luma only. It returns a rectangle in frame coordinates
+// and the fraction of changed samples. Incomparable frames require a full refresh.
+func (f *Frame) Changes(prev *Frame, step, threshold int) (image.Rectangle, float64) {
 	if step < 1 {
 		step = 1
 	}
 	if prev == nil || f.Format != prev.Format || f.Pixel != "YUYV" || f.Generation != prev.Generation {
-		return image.Rect(0, 0, f.Width, f.Height)
+		return image.Rect(0, 0, f.Width, f.Height), 1
 	}
 	var r image.Rectangle
+	var changed, samples int
 	for y := 0; y < f.Height; y += step {
 		for x := 0; x < f.Width; x += step {
 			i := y*f.Stride + x*2
+			samples++
 			d := int(f.Data[i]) - int(prev.Data[i])
 			if d > threshold || d < -threshold {
+				changed++
 				r = r.Union(image.Rect(x, y, min(x+step, f.Width), min(y+step, f.Height)))
 			}
 		}
 	}
-	return r
+	return r, float64(changed) / float64(max(1, samples))
 }
 
 // Coefficients for Y + Rv*V, Y + Gu*U + Gv*V, Y + Bu*U.
