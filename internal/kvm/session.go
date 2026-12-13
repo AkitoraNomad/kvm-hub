@@ -1,0 +1,212 @@
+// Package kvm owns input arbitration. Only the worker communicates with the
+// bridge. UI and future network callbacks enqueue events without blocking.
+package kvm
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"kvm-hub/internal/hid"
+)
+
+type Lease uint64
+type State struct {
+	Owner  string
+	Lease  Lease
+	Status hid.Status
+	Ready  bool
+	Err    error
+}
+
+type Session struct {
+	dev               hid.Device
+	mu                sync.Mutex
+	state             State
+	queue             []string
+	expiry            time.Time
+	next              Lease
+	releasing, closed bool
+	wake              chan struct{}
+	done              chan struct{}
+}
+
+const ttl = 1200 * time.Millisecond
+
+func NewSession(d hid.Device) *Session {
+	s := &Session{dev: d, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go s.run()
+	return s
+}
+func (s *Session) State() State { s.mu.Lock(); defer s.mu.Unlock(); return s.state }
+func (s *Session) Acquire(owner string) (Lease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if owner == "" || s.closed || !s.state.Ready || s.state.Lease != 0 || s.releasing {
+		return 0, errors.New("control unavailable")
+	}
+	s.next++
+	s.state.Owner, s.state.Lease = owner, s.next
+	s.state.Err = nil
+	s.expiry = time.Now().Add(ttl)
+	return s.next, nil
+}
+func (s *Session) alive(id Lease) bool {
+	return id != 0 && s.state.Lease == id && time.Now().Before(s.expiry)
+}
+func (s *Session) Heartbeat(id Lease) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.alive(id) {
+		return false
+	}
+	s.expiry = time.Now().Add(ttl)
+	return true
+}
+func (s *Session) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+func (s *Session) revoke() {
+	s.queue = nil
+	s.state.Lease, s.state.Owner = 0, ""
+	s.releasing = true
+	s.signal()
+}
+func (s *Session) Release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Lease != 0 {
+		s.revoke()
+	}
+}
+func (s *Session) Close() {
+	s.mu.Lock()
+	if s.state.Lease != 0 {
+		s.revoke()
+	}
+	s.closed = true
+	s.signal()
+	s.mu.Unlock()
+	<-s.done
+}
+func (s *Session) Send(id Lease, cmds ...string) error {
+	for _, cmd := range cmds {
+		if err := hid.Validate(cmd); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.alive(id) {
+		return errors.New("control expired")
+	}
+	for _, cmd := range cmds {
+		n := len(s.queue)
+		if n > 0 && strings.HasPrefix(cmd, "ABS ") && strings.HasPrefix(s.queue[n-1], "ABS ") {
+			s.queue[n-1] = cmd
+			continue
+		}
+		if n >= 128 {
+			s.revoke()
+			return errors.New("input backlog, released control")
+		}
+		s.queue = append(s.queue, cmd)
+	}
+	s.signal()
+	return nil
+}
+
+func (s *Session) run() {
+	defer close(s.done)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	var poll, keep time.Time
+	held := false
+	for {
+		now := time.Now()
+		s.mu.Lock()
+		if s.state.Lease != 0 && !now.Before(s.expiry) {
+			s.revoke()
+		}
+		var cmd string
+		switch {
+		case s.releasing:
+			cmd = "RELEASE"
+		case s.closed:
+			s.mu.Unlock()
+			return
+		case !now.Before(poll):
+			cmd = "STATUS"
+			poll = now.Add(time.Second)
+		case held && !now.Before(keep):
+			cmd = "KEEP"
+		case len(s.queue) > 0:
+			cmd = s.queue[0]
+			s.queue = s.queue[1:]
+		}
+		s.mu.Unlock()
+		if cmd == "" {
+			select {
+			case <-tick.C:
+			case <-s.wake:
+			}
+			continue
+		}
+		var st hid.Status
+		var err error
+		var refreshed bool
+		switch cmd {
+		case "STATUS":
+			st, err = hid.ReadStatus(s.dev)
+			refreshed = true
+			if err == nil && st.USB == 1 && (st.Pending != 0 || !st.Released() && s.State().Lease == 0) {
+				st, err = hid.Release(s.dev)
+			}
+		case "RELEASE":
+			st, err = hid.Release(s.dev)
+			refreshed = true
+		default:
+			_, err = s.dev.Command(cmd)
+			if err == nil {
+				switch strings.Fields(cmd)[0] {
+				case "KEYDOWN", "DOWN":
+					held = true
+					keep = now.Add(500 * time.Millisecond)
+				case "UP", "KEYUP":
+					poll = time.Time{}
+				case "KEEP":
+					keep = now.Add(500 * time.Millisecond)
+				}
+			}
+		}
+		s.mu.Lock()
+		if cmd == "RELEASE" {
+			s.releasing = false
+			held = false
+		}
+		if refreshed && err == nil {
+			s.state.Status = st
+			held = !st.Released() && s.state.Lease != 0
+			s.state.Ready = st.USB == 1 && st.Pending == 0
+			if !s.state.Ready {
+				err = errors.New("target USB unavailable")
+			} else if cmd == "STATUS" {
+				s.state.Err = nil
+			}
+		}
+		if err != nil {
+			s.state.Err = fmt.Errorf("%s: %w", strings.Fields(cmd)[0], err)
+			s.state.Ready = false
+			if s.state.Lease != 0 {
+				s.revoke()
+			}
+			held = false
+		}
+		s.mu.Unlock()
+	}
+}
