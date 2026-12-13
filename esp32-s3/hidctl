@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+base=$(cd -- "$(dirname -- "$0")" && pwd)
+py="${IDF_PYTHON_ENV_PATH:-$HOME/.espressif/tools/python/v6.1.1/venv}/bin/python"
+if [[ ! -x "$py" ]]; then py=python3; fi
+exec "$py" "$base/hidctl.py" "$@"
