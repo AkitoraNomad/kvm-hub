@@ -1,6 +1,6 @@
 # Linux 桌面端性能记录
 
-2026-12-13 在 Intel Core Ultra X7 358H、Arc B390、Wayland 2 倍缩放环境实测。Go 1.27.3，MyGo v0.11.1，关闭 cgo。MS2131 在 /dev/video4 协商为 1920×1080、60 fps、YUYV 4:2:2，每行 3840 字节，驱动报告 BT.601 有限范围。
+2026-12-13 在 Intel Core Ultra X7 358H、Arc B390、Wayland 2 倍缩放环境实测。Go 1.27.5，MyGo v0.11.1，关闭 cgo。MS2131 在 /dev/video4 协商为 1920×1080、60 fps、YUYV 4:2:2，每行 3840 字节，驱动报告 BT.601 有限范围。
 
 ## 结果与取舍
 
