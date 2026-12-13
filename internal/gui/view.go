@@ -28,6 +28,10 @@ func bar(c *ui.Context) ui.Element {
 
 func (a *app) view(c *ui.Context) {
 	c.SetTheme(a.theme)
+	if a.home {
+		a.overview(c)
+		return
+	}
 	s, err := a.feed.Status()
 	if err != nil && a.preview.bitmap != nil {
 		a.preview.clear()
@@ -54,7 +58,10 @@ func (a *app) view(c *ui.Context) {
 	control := a.input.lease != 0
 	ui.Column(c).Fill().Background(ui.Hex("#090c11")).Children(func() {
 		bar(c).Children(func() {
-			ui.Text(c, "KVM HUB").Bold().FontSize(15).TextColor(mint)
+			if !a.timed && ui.Button(c, "返回总览").Clicked() {
+				a.navigate(false)
+				return
+			}
 			if online {
 				label(c, fmt.Sprintf("%dx%d   %s   /   %s   BT.%s", s.Width, s.Height, s.Pixel, a.preview.backend(), s.Matrix))
 			} else {
@@ -137,14 +144,7 @@ func (a *app) view(c *ui.Context) {
 				ui.Text(c, msg).TextColor(muted)
 			})
 		}
-		if a.notice != "" {
-			ui.Row(c).FillWidth().Padding(6, 16).Children(func() {
-				label(c, a.notice).Grow(1)
-				if ui.Button(c, "关闭提示").Clicked() {
-					a.notice = ""
-				}
-			})
-		}
+		a.message(c)
 		bar(c).Children(func() {
 			color := muted
 			name := "仅预览"

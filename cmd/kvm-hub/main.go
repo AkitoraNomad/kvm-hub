@@ -27,6 +27,11 @@ func main() {
 	flag.StringVar(&cfg.Area, "active", cfg.Area, "active x,y,width,height")
 	flag.IntVar(&cfg.PreviewFPS, "preview-fps", cfg.PreviewFPS, "limit texture updates per second (0 follows source)")
 	flag.BoolVar(&cfg.Continuous, "continuous", cfg.Continuous, "also redraw identical frames")
+	var launch gui.Launch
+	flag.BoolVar(&launch.Desktop, "desktop", false, "open local desktop directly")
+	flag.BoolVar(&launch.MCP, "mcp", false, "start the local read-only MCP service")
+	flag.BoolVar(&launch.Images, "allow-images", false, "allow explicit MCP screenshots")
+	flag.StringVar(&launch.Language, "ocr", "auto", "Tesseract OCR language")
 	bench := flag.Duration("bench", 0, "measure preview after 3s warmup and quit, e.g. 30s")
 	flag.Parse()
 	if err := cfg.Validate(); err != nil {
@@ -40,7 +45,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := gui.Run(ctx, cfg, *bench); err != nil {
+	if err := gui.Run(ctx, cfg, *bench, launch); err != nil {
 		log.Fatal(err)
 	}
 }

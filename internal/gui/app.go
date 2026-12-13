@@ -29,6 +29,8 @@ type connection struct {
 }
 
 type app struct {
+	dashboard
+	display           atomic.Bool
 	cfg, draft        settings.Settings
 	win               *mygo.Window
 	native            *wayland.Window
@@ -70,6 +72,12 @@ func (a *app) startVideo() {
 	notify := a.win.Invalidate
 	if a.native != nil && !a.cfg.MyGoOnly && a.cfg.Render == "packed" && a.cfg.Fit == "fit" {
 		notify = a.videoNotifier(ctx)
+	}
+	send := notify
+	notify = func() {
+		if a.display.Load() {
+			send()
+		}
 	}
 	go func(feed *capture.Feed, cfg settings.Settings, done chan struct{}) {
 		defer close(done)
@@ -113,7 +121,7 @@ func (a *app) videoNotifier(ctx context.Context) func() {
 				return
 			case <-dirty:
 				mygo.RunOnMain(func() {
-					if ctx.Err() != nil {
+					if ctx.Err() != nil || !a.display.Load() {
 						return
 					}
 					if a.preview.layer != nil {
@@ -138,6 +146,7 @@ func (a *app) videoNotifier(ctx context.Context) func() {
 }
 
 func (a *app) stopVideo() {
+	a.stopService()
 	a.input.release()
 	if a.cancel != nil {
 		a.cancel()
@@ -234,6 +243,7 @@ func (a *app) poll() {
 	}
 	if elapsed := time.Since(a.lastTick); elapsed >= time.Second {
 		fps, _ := s.Rates()
+		a.sampleRate(s.Frames, elapsed)
 		a.metrics = fmt.Sprintf("采集 %.1f fps     预览 %.1f fps     取帧 %.2f ms     跳过 %d     缺口 %d", fps, float64(a.preview.frames-a.views)/elapsed.Seconds(), float64(a.preview.latency)/1e6, s.Skipped, s.Gaps)
 		a.views = a.preview.frames
 		a.lastTick = time.Now()
@@ -346,11 +356,15 @@ func (a *app) apply() {
 		a.notice = e.Error()
 		return
 	}
+	reopen := a.listener != nil
 	a.panel = false
 	a.cfg = cfg
 	a.notice = "设置已保存"
 	a.startVideo()
 	a.connect()
+	if reopen {
+		a.startService()
+	}
 }
 
 type measurement struct {
@@ -381,8 +395,14 @@ func (m *measurement) report(s capture.Stats) {
 }
 
 // Run's timed mode only measures preview. No serial device is opened.
-func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) error {
+func Run(ctx context.Context, cfg settings.Settings, duration time.Duration, launch Launch) error {
 	a := &app{cfg: cfg, timed: duration > 0, theme: ui.DarkTheme(), lastTick: time.Now()}
+	a.home = duration == 0 && !launch.Desktop
+	a.display.Store(!a.home)
+	a.images = launch.Images
+	if !a.timed {
+		a.initOCR(launch.Language)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	failed := duration > 0
@@ -397,6 +417,9 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration) err
 		a.startVideo()
 		if duration == 0 {
 			a.connect()
+			if launch.MCP {
+				a.startService()
+			}
 		}
 		wg.Add(1)
 		go func() {

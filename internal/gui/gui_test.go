@@ -274,3 +274,25 @@ func TestShortcutLock(t *testing.T) {
 		t.Fatal(l, b.log)
 	}
 }
+
+func TestDashboard(t *testing.T) {
+	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Defaults()}
+	a.home = true
+	a.ocr.Language = "chi_sim"
+	tt := ui.NewTester(a.view, 1100, 720)
+	if os.Getenv("KVM_TEST_UI") != "" {
+		f, e := os.CreateTemp("", "kvm-overview-*.png")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer f.Close()
+		t.Log(f.Name())
+		png.Encode(f, tt.Image())
+	}
+	if e := tt.Click("近程桌面"); e != nil || a.home || !a.display.Load() {
+		t.Fatal(e, tt.Texts())
+	}
+	if e := tt.Click("返回总览"); e != nil || !a.home || a.display.Load() {
+		t.Fatal(e, tt.Texts())
+	}
+}
