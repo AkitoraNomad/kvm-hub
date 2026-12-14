@@ -4,9 +4,9 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 **默认打开服务总览。** 在控制台启动或停止本地 MCP，查看客户端、工具调用、采集帧率、串口和远程 KVM 状态。「近程桌面」打开视频与键鼠控制页，调试时可用 `-desktop` 直达。网络 KVM 仍在规划中。
 
-**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。OCR 依赖本地 Tesseract 以及相应语言包。后续继续验证视觉识别、人工接管与长时间稳定性。
+**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。默认使用本地 Tesseract。可选[独立 PP-OCRv5 进程和 OpenVINO CPU、GPU、NPU 加速](VISION.md)。后续继续验证视觉识别、人工接管与长时间稳定性。
 
-[快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
+[增量查询和条件等待](MCP.md#增量读取与等待) · [离线推理实测](VISION.md) · [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 
 ## 硬件连接
 
@@ -99,7 +99,8 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 | [kvm](internal/kvm/) | 输入租约、命令排序和合并、失联释放、视口与绝对坐标变换 |
 | [gui](internal/gui/) | MyGo 窗口、纹理、输入事件与性能测量 |
 | [wayland](internal/wayland/) | Linux 桌面原生扩展，处理快捷键抑制和 EGL 视频子表面 |
-| [vision](internal/vision/) | 按需 OCR、采集坐标、区域变化和观察时效 |
+| [vision](internal/vision/) | 感知接口、坐标映射、区域变化、版本缓存和观察时效 |
+| [ocr](internal/ocr/) | Tesseract 与通用本地识别进程适配器 |
 | [mcp](internal/mcp/) | 工具、资源、私有套接字、输入授权和动作证据 |
 | [settings](internal/settings/) | 配置校验与保存 |
 | [cmd](cmd/) | 桌面和 CLI 入口。CLI 不依赖 MyGo |

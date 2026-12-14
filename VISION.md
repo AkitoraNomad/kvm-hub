@@ -1,0 +1,62 @@
+# 本地屏幕识别与离线测量
+
+## 使用方式
+
+默认使用 Tesseract。桌面程序和独立 MCP 均接受 `-ocr-worker`，只在第一次文字识别时启动指定的本机可执行程序。`-connect` 使用 GUI 端已经选择的后端。程序不会自动切换推理设备，工作进程异常时返回错误，下次观察重新启动。需要恢复 Tesseract 时去掉 `-ocr-worker`。
+
+PP-OCRv5 Mobile 适配器需要 Python 3、NumPy、OpenCV、OpenVINO 及所选设备驱动。Go 构建无需链接这些库。默认设备是 CPU。用 `KVM_OCR_DEVICE=NPU` 或 `GPU` 显式选择设备。模型默认位于仓库的 `.cache/ocr`，可由 `KVM_OCR_MODELS` 指向已校验模型的目录。
+
+以下命令只用合成数据。测量脚本另需 ImageMagick、Noto Sans CJK 和 Tesseract。按本机情况设置 `KVM_BENCH_FONT`。
+
+```bash
+go build -o bin/ ./cmd/...
+# 仅首次下载需要联网。可省略 --tessdata，跳过双语基线配置
+python3 scripts/fetch_ocr_models.py --tessdata /usr/share/tessdata
+TESSDATA_PREFIX="$PWD/.cache/ocr/tessdata" python3 scripts/bench_vision.py --runs 5
+TESSDATA_PREFIX="$PWD/.cache/ocr/tessdata" python3 scripts/bench_vision.py --size 14
+KVM_TEST_PPOCR=1 KVM_OCR_DEVICE=NPU go test -count=1 -v -run TestModelDelta ./internal/ocr
+# fixture.png 为自行准备的离线图
+KVM_OCR_DEVICE=NPU python3 scripts/mcp_smoke.py -image fixture.png -ocr-worker ./scripts/ppocr_worker.py
+```
+
+[下载脚本](scripts/fetch_ocr_models.py)固定 [RapidOCR 模型目录](https://www.modelscope.cn/models/RapidAI/RapidOCR/files) v3.10.0 的移动端 ONNX 检测、识别和字典，以及可选的 [Tesseract 英文数据](https://github.com/tesseract-ocr/tessdata_fast)。下载后以 SHA-256 校验。模型不入 Git。工作进程从本地读取模型，关闭 OpenVINO 遥测，不做在线推理。
+
+## 结构和替换后端
+
+- `internal/vision` 定义 `PerceptionProvider`，接收亮度图和识别区域，返回采集坐标下的文字、边界和置信度。`BlockProvider` 是可选的密集文本接口。区域缓存、变化合并、稳定 ID 和版本历史由 Go 维护。
+- `internal/ocr` 提供 Tesseract 和通用工作进程适配器。命令入口创建提供方，GUI、MCP 和采集模块均不解析模型权重或选择加速设备。
+- [PP-OCR 适配器](scripts/ppocr_worker.py)负责模型编译、归一化、水平文本框提取和 CTC 解码。固定检测输入 960×544，识别输入 320×48。识别图在输出端取 Top-1。当前适配器对 block 和普通文字使用同一模型，block 模式在 Go 端整区刷新。
+- 按需识别，无任务时不持续推理。独立进程在主程序退出时关闭。它与本机用户具有相同的文件访问权限，请仅使用受信任的程序。工作进程接收请求范围内的像素，未开启截图工具时同样如此。
+
+### 自定义工作进程协议 v1
+
+每次通过 stdin 读一行 UTF-8 JSON，再精确读取 `width × height` 字节的灰度像素，逐行紧密排列，无额外换行。一次只处理一个请求。进程可连续接收请求。
+
+```json
+{"version":1,"width":600,"height":270,"mode":"sparse"}
+```
+
+stdout 每次只写一行 JSON 数组并立即刷新。没有结果返回 `[]`。诊断写 stderr，避免记录屏幕文字和图像。`bounds` 相对输入区域，右下角不含，Go 负责恢复整帧坐标。`mode` 为 `sparse` 或 `block`。
+
+```json
+[{"text":"Open","bounds":[8,10,55,32],"confidence":0.94}]
+```
+
+单次调用最长 15 秒，受上层上下文进一步限制。响应行须小于 1 MiB，最多 257 项，保留 256 项并用第 257 项指示截断。无效框、非法置信度、超时或进程退出会丢弃当前管道，避免错配下一次响应。
+
+## 2026-12-14 离线结果
+
+控制机为 Core Ultra X7 358H、Arc B390、Intel AI Boost。OpenVINO 2026.5.0，OpenCV 5.1.0。使用独立 stdio MCP 和同一张合成深色背景图，24 号字，整幅 1920×1080 有 12 个中英文标签，局部 600×270 有 4 个。单位均为毫秒。
+
+| 后端 | 进程内首次整屏请求 | 整屏热态中位 | 局部热态中位 | 整屏无变化查询中位 |
+| --- | ---: | ---: | ---: | ---: |
+| Tesseract chi_sim+eng | 466.6 | 442.5 | 338.3 | 0.16 |
+| PP-OCR CPU | 921.9 | 56.6 | 28.4 | 0.16 |
+| PP-OCR GPU | 979.6 | 17.6 | 8.4 | 0.17 |
+| PP-OCR NPU | 411.0 | 28.3 | 12.8 | 0.21 |
+
+每组先请求一次，再做 5 次识别，左边界每次右移 1 像素以避免缓存。无变化查询用相同区域连续调用 10 次 `kvm_changes`。计时从客户端发起工具调用到拿到结构化响应，包括进程通信。首次请求包含工作进程启动、模型读取和编译，系统或驱动缓存可能已热。最初一轮 NPU 首次请求为 1098.3 ms。Tesseract 每次实际识别都会新建进程。
+
+24 号字下各后端每次均匹配 12/12 和 4/4。改为 14 号字后，Tesseract 整屏匹配 8/12，三种 PP-OCR 设备均为 12/12，局部均为 4/4。计数依据为 Unicode NFKC、忽略空白和大小写后的完整标签相等，未统计误报。此小样例无法推算自然桌面、复杂代码、长文本或密集菜单的准确率。
+
+动态模拟流中，仅中间一行由 Open Project 变成 Close Project。NPU 首次 OCR 386 ms，第二次只刷新 1920×112 的横带，OCR 11 ms，增量返回一项新增和一项移除。该时间不含等待轮询间隔。过程中出现过单词内部多余空白，因此 `kvm_wait_for` 提供可选空白容错。真实采集、渲染并发、持续负载功耗、峰值内存及生产机画面均未纳入本次实验。
