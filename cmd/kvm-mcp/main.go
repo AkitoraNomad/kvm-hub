@@ -12,9 +12,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"kvm-hub/internal/capture"
-	"kvm-hub/internal/hid"
-	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/backend"
+	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/mcp"
 	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
@@ -59,8 +58,9 @@ func run(ctx context.Context) error {
 	if e := cfg.Validate(); e != nil {
 		return e
 	}
+	driver := local.Provider{}
 	if *offline == "" && (cfg.Video.Device == "auto" || *input != "off" && cfg.Port == "auto") {
-		defaults := settings.Defaults()
+		defaults := settings.Defaults(driver.Devices(), driver.DefaultPort())
 		if cfg.Video.Device == "auto" {
 			cfg.Video.Device = defaults.Video.Device
 		}
@@ -71,22 +71,23 @@ func run(ctx context.Context) error {
 	if *input != "off" && (*input != "move" && *input != "control" || *offline != "" || cfg.Port == "" || cfg.Port == "off") {
 		return fmt.Errorf("input requires move or control, live capture and a serial port")
 	}
-	backend, closeProvider := provider.Open()
+	ocrProvider, closeProvider := provider.Open()
 	defer closeProvider()
+	var feed backend.Video
 	var v *vision.Engine
 	if *offline != "" {
 		if cfg.Area != "" {
 			return fmt.Errorf("offline mode uses the full image; use roi for a subregion")
 		}
 		var e error
-		v, e = vision.OpenImage(*offline, backend)
+		v, e = vision.OpenImage(*offline, ocrProvider)
 		if e != nil {
 			return e
 		}
 	} else {
-		feed := &capture.Feed{}
+		feed = driver.NewVideo()
 		active, _ := cfg.Active()
-		v = vision.New(feed, active, backend)
+		v = vision.New(feed, active, ocrProvider)
 		stream, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		defer func() { cancel(); <-done }()
@@ -105,20 +106,12 @@ func run(ctx context.Context) error {
 		if !v.Status().Online {
 			return fmt.Errorf("input needs a live video stream; check device ownership or use -connect with an active GUI service")
 		}
-		b, e := hid.Open(cfg.Port)
+		control, e := driver.OpenControl(feed, cfg.Port, true)
 		if e != nil {
 			return e
 		}
-		defer b.Close()
-		st, e := hid.ReadStatus(b)
-		if e != nil {
-			return e
-		}
-		if st.USB != 1 || !st.Released() {
-			return fmt.Errorf("USB not ready or input already held")
-		}
-		opts.Input = kvm.NewSession(b)
-		defer opts.Input.Close()
+		defer control.Close()
+		opts.Input = control
 		opts.MoveOnly = *input == "move"
 		deadline := time.Now().Add(time.Second)
 		for !opts.Input.State().Ready && time.Now().Before(deadline) {

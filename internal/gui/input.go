@@ -3,12 +3,13 @@ package gui
 import (
 	"github.com/egoist/mygo/ui"
 
+	"kvm-hub/internal/backend"
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/wayland"
 )
 
 type input struct {
-	session    *kvm.Session
+	session    backend.Control
 	shortcuts  wayland.ShortcutLock
 	lease      kvm.Lease
 	x, y       int

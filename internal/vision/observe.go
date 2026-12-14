@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"kvm-hub/internal/backend"
 	"kvm-hub/internal/capture"
 )
 
@@ -67,30 +68,36 @@ type Change struct {
 	Stable   bool    `json:"stable,omitempty"`
 }
 type Status struct {
-	Online      bool    `json:"online"`
-	Source      string  `json:"source"`
-	Width       int     `json:"width"`
-	Height      int     `json:"height"`
-	FPS         float64 `json:"fps"`
-	Generation  uint64  `json:"generation"`
-	LastFrameMS int64   `json:"last_frame_ms"`
-	OCR         string  `json:"ocr"`
+	sourceVersion uint64
+	Online        bool    `json:"online"`
+	Source        string  `json:"source"`
+	Width         int     `json:"width"`
+	Height        int     `json:"height"`
+	FPS           float64 `json:"fps"`
+	Generation    uint64  `json:"generation"`
+	LastFrameMS   int64   `json:"last_frame_ms"`
+	OCR           string  `json:"ocr"`
 }
 type Sample struct {
-	sourceVersion uint64
-	ID            string
-	At            time.Time
-	Gen           uint64
-	Active        image.Rectangle
-	Gray          *image.Gray
+	Version uint64
+	ID      string
+	At      time.Time
+	Gen     uint64
+	Active  image.Rectangle
+	Gray    *image.Gray
 }
+
+func (s Sample) Stamp() capture.Stamp {
+	return capture.Stamp{Generation: s.Gen, Version: s.Version}
+}
+
 type record struct {
 	sample Sample
 	obs    Observation
 	issued time.Time
 }
 type Engine struct {
-	feed                 *capture.Feed
+	feed                 backend.Frames
 	still                image.Image
 	immutableStill       bool
 	active               image.Rectangle
@@ -106,13 +113,13 @@ type Engine struct {
 	ocr                  chan struct{}
 }
 
-func New(feed *capture.Feed, active image.Rectangle, provider PerceptionProvider) *Engine {
+func New(feed backend.Frames, active image.Rectangle, provider PerceptionProvider) *Engine {
 	var seed [8]byte
 	rand.Read(seed[:])
 	return &Engine{feed: feed, active: active, provider: provider, prefix: hex.EncodeToString(seed[:]), slots: make(chan struct{}, 3), ocr: make(chan struct{}, 1)}
 }
 
-const maxPixels = 4096 * 2304
+const maxPixels = capture.MaxSamplePixels
 
 func OpenImage(path string, provider PerceptionProvider) (*Engine, error) {
 	f, e := os.Open(path)
@@ -137,7 +144,7 @@ func OpenImage(path string, provider PerceptionProvider) (*Engine, error) {
 	return v, nil
 }
 func (v *Engine) Status() Status {
-	s := Status{OCR: v.provider.Name(), Source: "v4l2"}
+	s := Status{OCR: v.provider.Name()}
 	if v.still != nil {
 		r := v.still.Bounds()
 		s.Source = "image"
@@ -154,12 +161,8 @@ func (v *Engine) Status() Status {
 	if !st.Last.IsZero() {
 		s.LastFrameMS = time.Since(st.Last).Milliseconds()
 	}
-	f, _ := v.feed.Latest(0)
-	if f != nil {
-		s.Generation = f.Generation
-		f.Release()
-		s.Online = err == nil && s.LastFrameMS < 750
-	}
+	s.Generation, s.sourceVersion, s.Source = st.Generation, st.Version, st.Source
+	s.Online = err == nil && st.Generation != 0 && st.Version != 0 && capture.Fresh(st.Last)
 	return s
 }
 func (v *Engine) acquire() error {
@@ -172,50 +175,48 @@ func (v *Engine) acquire() error {
 }
 func (v *Engine) release() { <-v.slots }
 
-// read copies luma (or RGB for an explicit screenshot) while the mapping is
-// leased. No device buffer survives OCR, PNG encoding or a client wait.
-func (v *Engine) read(rgb bool, previous *record) (Sample, image.Image, error) {
-	var color image.Image
-	var f *capture.Frame
+// Live samples are detached by the backend. Repeated stamps borrow the
+// previous immutable luma plane, never a capture buffer.
+func (v *Engine) read(ctx context.Context, rgb bool, previous *record) (Sample, image.Image, error) {
 	var sample Sample
+	color := v.still
 	var bounds image.Rectangle
-	if v.still != nil {
-		color = v.still
+	if color != nil {
 		bounds = color.Bounds()
 		sample = Sample{Gen: 1, ID: v.prefix + "-still", At: time.Now()}
-		if previous != nil && v.immutableStill {
-			sample.Active = v.active
-			sample.Gray = previous.sample.Gray
+		if previous != nil && v.immutableStill && !rgb {
+			sample.Active, sample.Gray = v.active, previous.sample.Gray
 			return sample, nil, nil
 		}
 	} else {
-		var version uint64
-		f, version = v.feed.Latest(0)
-		if f == nil {
-			return sample, nil, errors.New("video not ready")
+		var after capture.Stamp
+		if previous != nil && !rgb {
+			after = previous.sample.Stamp()
 		}
-		defer f.Release()
-		st, err := v.feed.Status()
-		if err != nil || time.Since(st.Last) > 750*time.Millisecond {
-			return sample, nil, errors.New("video unavailable or stale")
+		f, err := v.feed.Sample(ctx, after, rgb)
+		if err != nil {
+			return Sample{}, nil, err
 		}
-		if f.Width > maxPixels/f.Height {
-			return sample, nil, errors.New("frame exceeds vision budget")
+		if f.Version == 0 || f.Generation == 0 || !capture.Fresh(f.At) {
+			return Sample{}, nil, errors.New("video unavailable or stale")
 		}
-		bounds = image.Rect(0, 0, f.Width, f.Height)
-		sample = Sample{sourceVersion: version, Gen: f.Generation, ID: fmt.Sprintf("%s-%d-%d", v.prefix, f.Generation, version), At: st.Last}
-		// Feed versions only repeat for byte-identical frames. Keep a fresh
-		// timestamp but reuse the immutable luma buffer across observations.
-		if previous != nil && previous.sample.ID == sample.ID {
-			sample.Active = previous.sample.Active
-			sample.Gray = previous.sample.Gray
+		if f.Stamp == after {
+			sample = previous.sample
+			sample.At = f.At
 			return sample, nil, nil
 		}
-		if rgb || f.Pixel != "YUYV" {
-			color, err = f.RGBA(nil)
-			if err != nil {
-				return sample, nil, err
-			}
+		sample = Sample{Version: f.Version, Gen: f.Generation, At: f.At, ID: fmt.Sprintf("%s-%d-%d", v.prefix, f.Generation, f.Version), Gray: f.Gray}
+		color = f.Color
+		switch {
+		case rgb && color != nil:
+			bounds = color.Bounds()
+		case !rgb && f.Gray != nil:
+			bounds = f.Gray.Bounds()
+		default:
+			return Sample{}, nil, errors.New("missing sample pixels")
+		}
+		if bounds.Min != (image.Point{}) || bounds.Dy() < 2 || bounds.Dx() < 2 || bounds.Dx() > maxPixels/bounds.Dy() {
+			return Sample{}, nil, errors.New("invalid sample dimensions")
 		}
 	}
 	sample.Active = v.active
@@ -228,24 +229,26 @@ func (v *Engine) read(rgb bool, previous *record) (Sample, image.Image, error) {
 	if rgb {
 		return sample, color, nil
 	}
-	g := image.NewGray(bounds)
-	if color != nil {
+	if sample.Gray == nil {
+		g := image.NewGray(bounds)
 		draw.Draw(g, bounds, color, bounds.Min, draw.Src)
-	} else {
-		for y := 0; y < f.Height; y++ {
-			src := f.Data[y*f.Stride:]
-			dst := g.Pix[y*g.Stride:]
-			for x := 0; x < f.Width; x++ {
-				dst[x] = src[2*x]
-			}
-		}
+		sample.Gray = g
 	}
-	sample.Gray = g
 	return sample, nil, nil
 }
 
+// Recheck uses a prior observation only if the source confirms the exact
+// generation and content version are still live.
+func (v *Engine) Recheck(ctx context.Context, base Sample) (Sample, error) {
+	return v.snapshot(ctx, &record{sample: base})
+}
+
 func (v *Engine) Snapshot() (Sample, error) {
-	return v.snapshot(nil)
+	return v.SnapshotContext(context.Background())
+}
+
+func (v *Engine) SnapshotContext(ctx context.Context) (Sample, error) {
+	return v.snapshot(ctx, nil)
 }
 
 // Freeze returns a detached preview and a private observation history for
@@ -255,7 +258,7 @@ func (v *Engine) Freeze() (*Engine, image.Image, error) {
 		return nil, nil, err
 	}
 	defer v.release()
-	s, img, err := v.read(true, nil)
+	s, img, err := v.read(context.Background(), true, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -265,21 +268,21 @@ func (v *Engine) Freeze() (*Engine, image.Image, error) {
 	return frozen, img, nil
 }
 
-func (v *Engine) snapshot(previous *record) (Sample, error) {
+func (v *Engine) snapshot(ctx context.Context, previous *record) (Sample, error) {
 	if err := v.acquire(); err != nil {
 		return Sample{}, err
 	}
 	defer v.release()
-	s, _, e := v.read(false, previous)
+	s, _, e := v.read(ctx, false, previous)
 	return s, e
 }
 
-func (v *Engine) Screenshot(roi []int) (string, Box, []byte, error) {
+func (v *Engine) Screenshot(ctx context.Context, roi []int) (string, Box, []byte, error) {
 	if e := v.acquire(); e != nil {
 		return "", Box{}, nil, e
 	}
 	defer v.release()
-	s, img, err := v.read(true, nil)
+	s, img, err := v.read(ctx, true, nil)
 	if err != nil {
 		return "", Box{}, nil, err
 	}
@@ -359,7 +362,7 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 	epoch := v.epoch
 	v.mu.RUnlock()
 	prev := v.current()
-	s, err := v.snapshot(prev)
+	s, err := v.snapshot(ctx, prev)
 	if err != nil {
 		return Observation{}, err
 	}
@@ -368,7 +371,7 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 		return Observation{}, err
 	}
 	b := s.Gray.Bounds()
-	o := Observation{sourceVersion: s.sourceVersion, ID: s.ID, Generation: s.Gen, Timestamp: s.At, Width: b.Dx(), Height: b.Dy(), ROI: box(r), Active: box(s.Active)}
+	o := Observation{sourceVersion: s.Version, ID: s.ID, Generation: s.Gen, Timestamp: s.At, Width: b.Dx(), Height: b.Dy(), ROI: box(r), Active: box(s.Active)}
 	o.Mode = mode
 	base := v.lookup(o.scope())
 	same := prev != nil && prev.sample.Gen == s.Gen && prev.sample.Gray.Bounds() == b
@@ -456,8 +459,7 @@ func Compare(a, b Sample, r image.Rectangle) Change {
 	}
 	x0, y0, x1, y1, n := r.Max.X, r.Max.Y, r.Min.X, r.Min.Y, 0
 	for y := r.Min.Y; y < r.Max.Y; y++ {
-		off := y * a.Gray.Stride
-		pa, pb := a.Gray.Pix[off:], b.Gray.Pix[off:]
+		pa, pb := a.Gray.Pix[y*a.Gray.Stride:], b.Gray.Pix[y*b.Gray.Stride:]
 		for x := r.Min.X; x < r.Max.X; x++ {
 			delta := int(pa[x]) - int(pb[x])
 			if delta >= -10 && delta <= 10 {
@@ -554,7 +556,7 @@ func (v *Engine) WaitChange(ctx context.Context, base Sample, c ChangeCondition)
 	var state settling
 	prev := record{sample: base}
 	for {
-		s, _, e := v.read(false, &prev)
+		s, _, e := v.read(ctx, false, &prev)
 		if e != nil {
 			return Change{}, e
 		}

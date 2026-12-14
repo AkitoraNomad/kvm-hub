@@ -11,7 +11,6 @@ import (
 	"slices"
 
 	"kvm-hub/internal/capture"
-	"kvm-hub/internal/hid"
 )
 
 type Settings struct {
@@ -41,10 +40,10 @@ func Base() Settings {
 	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Render: "packed", Fit: "fit"}
 }
 
-func Defaults() Settings {
+func Defaults(devices []capture.Device, port string) Settings {
 	s := Base()
-	s.Video.Device = defaultVideo(capture.Devices())
-	s.Port = hid.DefaultPort()
+	s.Video.Device = defaultVideo(devices)
+	s.Port = port
 	return s
 }
 
@@ -106,8 +105,7 @@ func Path() string {
 	return filepath.Join(dir, "kvm-hub", "settings.json")
 }
 
-func Load() (Settings, error) {
-	s := Defaults()
+func Load(s Settings) (Settings, error) {
 	if Path() == "" {
 		return s, nil
 	}

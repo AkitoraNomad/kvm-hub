@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/plugins/render"
 	"github.com/egoist/mygo/ui"
 
+	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
@@ -58,7 +59,7 @@ func (b *bridge) Command(cmd string) (string, error) {
 
 func TestInput(t *testing.T) {
 	b := &bridge{}
-	s := kvm.NewSession(b)
+	s := local.NewControl(nil, b)
 	defer s.Close()
 	end := time.Now().Add(time.Second)
 	for !s.State().Ready && time.Now().Before(end) {
@@ -123,8 +124,35 @@ func TestPreview(t *testing.T) {
 	}
 }
 
+type offlineDevices struct{ local.Provider }
+
+func (offlineDevices) Devices() []capture.Device           { return nil }
+func (offlineDevices) Ports() []string                     { return nil }
+func (offlineDevices) Modes(string, string) []capture.Mode { return nil }
+
+type closingBridge struct {
+	bridge
+	closed bool
+}
+
+func (b *closingBridge) Close() { b.closed = true }
+
+func TestDiscardSupersededConnection(t *testing.T) {
+	a := app{driver: offlineDevices{}, feed: &capture.Feed{}, opening: make(chan connection, 1), lastTick: time.Now()}
+	b := &closingBridge{}
+	a.opening <- connection{control: local.NewControl(a.feed, b)}
+	// The user switched sources and disabled input during the handshake.
+	a.feed = &capture.Feed{}
+	a.cfg.Port = "off"
+	a.connect()
+	a.poll()
+	if !b.closed || a.input.session != nil || a.opening != nil || a.reopen {
+		t.Fatal("obsolete input attached to new stream")
+	}
+}
+
 func TestWindow(t *testing.T) {
-	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Defaults()}
+	a := app{driver: offlineDevices{}, theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Base()}
 	a.edit()
 	img := ui.NewTester(a.view, 1120, 600).Image()
 	if os.Getenv("KVM_TEST_UI") != "" {
@@ -185,11 +213,11 @@ func (synthetic) InvalidFrames() uint64 { return 0 }
 func (synthetic) Close()                {}
 
 func TestControlWindow(t *testing.T) {
-	a := app{theme: ui.DarkTheme(), cfg: settings.Defaults(), feed: &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return synthetic{}, nil }}}
+	a := app{driver: offlineDevices{}, theme: ui.DarkTheme(), cfg: settings.Base(), feed: &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return synthetic{}, nil }}}
 	// Keep race-enabled UI tests independent of software shader throughput.
 	a.cfg.Render = "rgba"
 	b := new(bridge)
-	a.input.session = kvm.NewSession(b)
+	a.input.session = local.NewControl(a.feed, b)
 	defer a.disconnect()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	ready := make(chan struct{}, 1)
@@ -258,7 +286,7 @@ func (l *mockLock) Restore()                   { l.restores++; l.state = wayland
 
 func TestShortcutLock(t *testing.T) {
 	b := &bridge{}
-	s := kvm.NewSession(b)
+	s := local.NewControl(nil, b)
 	defer s.Close()
 	end := time.Now().Add(time.Second)
 	for !s.State().Ready && time.Now().Before(end) {
@@ -297,7 +325,7 @@ func TestShortcutLock(t *testing.T) {
 }
 
 func TestDashboard(t *testing.T) {
-	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Defaults()}
+	a := app{driver: offlineDevices{}, theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Base()}
 	a.home = true
 	a.ocr = ocr.Tesseract{Language: "chi_sim"}
 	tt := ui.NewTester(a.view, 1100, 720)

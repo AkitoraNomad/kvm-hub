@@ -39,6 +39,7 @@ type preview struct {
 	fx                  *shader.Shader
 	options             shader.Options
 	held                *capture.Frame
+	packed              image.RGBA
 	rgb                 [2]*image.RGBA
 	planes              [2][]byte
 	index               int
@@ -69,7 +70,8 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 	if p.bitmap == nil {
 		p.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 	}
-	if f.Format != p.format || f.Generation != p.generation || mode != p.mode {
+	changed := f.Format != p.format || mode != p.mode
+	if changed || f.Generation != p.generation {
 		p.detach()
 		p.failed = false
 	}
@@ -78,7 +80,7 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 	var lease *capture.Frame
 	switch mode {
 	case "packed":
-		if p.fx == nil || f.Format != p.format || p.mode != mode {
+		if p.fx == nil || changed {
 			if p.fx == nil {
 				p.fx = shader.MustCompile(packedShader)
 			}
@@ -86,10 +88,14 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 			if f.Full {
 				levels = [3]float32{0, 255, 255}
 			}
+			p.packed.Stride, p.packed.Rect = f.Stride, image.Rect(0, 0, w/2, h)
 			p.options = shader.Options{Images: [4]*ui.Bitmap{p.bitmap}, Uniforms: map[string]any{"Levels": levels, "M": f.Coefficients()}}
 		}
 		if f.Stride == w*2 {
-			p.bitmap.Update(&image.RGBA{Pix: f.Data[:w*h*2], Stride: f.Stride, Rect: image.Rect(0, 0, w/2, h)})
+			// Reuse the image header. MyGo keeps the pixel slice until the
+			// next update, so the frame reference below must outlive this call.
+			p.packed.Pix = f.Data[:w*h*2]
+			p.bitmap.Update(&p.packed)
 			lease = f
 		} else {
 			// Remove padding without sending packed samples through color conversion.
@@ -123,10 +129,14 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 		p.rgb[idx] = img
 		p.bitmap.Update(img)
 	}
-	p.mode, p.format, p.index, p.generation = mode, f.Format, idx, f.Generation
+	if changed {
+		p.mode, p.format = mode, f.Format
+	}
+	p.index, p.generation = idx, f.Generation
 	p.frames++
 	p.latency = time.Since(f.At)
 	if lease == nil {
+		p.packed.Pix = nil
 		f.Release()
 	}
 	if p.held != nil {

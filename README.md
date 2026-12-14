@@ -106,6 +106,7 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 | 目录 | 职责 |
 | --- | --- |
+| [backend](internal/backend/) 和 [local](internal/backend/local/) | 定义设备、预览、视觉取帧和输入接口。进程内后端管理硬件生命周期和动作执行 |
 | [capture](internal/capture/) | Linux V4L2、设备模式、帧引用计数与最新帧、截图和亮度差分 |
 | [hid](internal/hid/) | CH340 串口、协议校验、状态解析与 US 键盘映射 |
 | [kvm](internal/kvm/) | 输入租约、命令排序和合并、失联释放、视口与绝对坐标变换 |
@@ -131,7 +132,15 @@ CGO_ENABLED=0 KVM_TEST_GL=1 LIBGL_ALWAYS_SOFTWARE=true go test -count=1 ./intern
 CGO_ENABLED=1 go test -race ./...
 ```
 
-## 目标架构
+## 当前实现与部署计划
+
+`kvm-hub` 和独立 `kvm-mcp` 在启动时组装本地后端与识别器。预览、MCP 和模型可以独立测试。`kvmctl` 保留直接访问驱动的诊断能力。
+
+- **预览与手动控制** 通过 `Video.Latest` 借用最新帧，紧凑 YUYV 直接交给原来的 MyGo 或 Wayland 路径。手动键鼠继续使用会话原有的合并队列。本地调用无需序列化、编码或进程间转发。
+- **视觉识别** 只依赖 `Frames.Status/Sample`。采集端按需提供独立的亮度图或彩色图，归还设备缓冲区后再做 OCR。采集代次和内容版本均未变化时可以复用亮度图。识别器仍由 `vision.PerceptionProvider` 注入。
+- **MCP 输入** 在工作站校验权限、单次观察和画面变化。`Actions.Perform` 每次接收一个完整动作。设备侧检查采集代次、尺寸和时效，持有控制权并执行整个动作，遇到取消或视频中断就释放。详见[离线性能对照](DESKTOP_PERFORMANCE.md)。
+
+下表列出部署目标。当前只实现进程内设备后端，`-connect` 仍使用本机 Unix 套接字。独立网络节点和视频编码留在 Phase 2.5。
 
 | 组件 | 职责 | 部署方式 |
 | --- | --- | --- |

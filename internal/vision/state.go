@@ -289,7 +289,7 @@ func (v *Engine) WaitElement(parent context.Context, c ElementCondition) (Match,
 			match.AlreadyVisible = true
 			return match, nil
 		}
-		base, gen, previous = s, s.Gen, s.sourceVersion
+		base, gen, previous = s, s.Gen, s.Version
 	}
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
@@ -306,11 +306,7 @@ func (v *Engine) WaitElement(parent context.Context, c ElementCondition) (Match,
 			if !st.Online || st.Generation != gen {
 				return Match{}, errors.New("stream changed while waiting")
 			}
-			f, version := v.feed.Latest(previous)
-			if f != nil {
-				f.Release()
-			}
-			changed = previous != version
+			changed = previous != st.sourceVersion
 		}
 		if changed {
 			o, err := v.Read(ctx, c.ROI, c.Mode)

@@ -11,7 +11,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/backend"
 	"kvm-hub/internal/vision"
 )
 
@@ -20,7 +20,7 @@ type Options struct {
 	DesktopKeys bool
 	IDEKeys     bool
 	Images      bool
-	Input       *kvm.Session
+	Input       backend.Actions
 	MoveOnly    bool
 }
 type Event struct {
@@ -156,7 +156,7 @@ func New(v *vision.Engine, options Options) *Gateway {
 		var s vision.Sample
 		var e error
 		if a.FrameID == "" {
-			s, e = v.Snapshot()
+			s, e = v.SnapshotContext(ctx)
 		} else {
 			s, _, e = v.Reference(a.FrameID)
 		}
@@ -171,7 +171,7 @@ func New(v *vision.Engine, options Options) *Gateway {
 	})
 	if options.Images {
 		sdk.AddTool(g.server, &sdk.Tool{Name: "kvm_screenshot", Description: "Get an explicit PNG. Prefer a small ROI. Omit roi for the full active area.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *sdk.CallToolRequest, a area) (*sdk.CallToolResult, shot, error) {
-			id, r, data, e := v.Screenshot(a.ROI)
+			id, r, data, e := v.Screenshot(ctx, a.ROI)
 			if e != nil {
 				return nil, shot{}, e
 			}

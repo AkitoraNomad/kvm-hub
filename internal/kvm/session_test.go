@@ -130,13 +130,17 @@ func TestHeartbeatAndRevoke(t *testing.T) {
 	}
 }
 
+//go:noinline
+func pointerSink(s *Session) interface{ Pointer(Lease, int, int) error } { return s }
+
 // Measure pointer coalescing without device I/O or worker scheduling noise.
 func BenchmarkLocalPointer(b *testing.B) {
 	s := &Session{state: State{Lease: 1}, expiry: time.Now().Add(time.Hour), wake: make(chan struct{}, 1)}
-	s.Pointer(1, 0, 0)
+	sink := pointerSink(s)
+	sink.Pointer(1, 0, 0)
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := s.Pointer(1, 16384, 16384); err != nil {
+		if err := sink.Pointer(1, 16384, 16384); err != nil {
 			b.Fatal(err)
 		}
 	}

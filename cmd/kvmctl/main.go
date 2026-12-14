@@ -62,7 +62,7 @@ func run(ctx context.Context, args []string) error {
 	if !slices.Contains([]string{"status", "probe", "snapshot", "hid", "type-us", "test-corners"}, args[0]) {
 		return errors.New(usage)
 	}
-	cfg := settings.Defaults()
+	cfg := settings.Defaults(capture.Devices(), hid.DefaultPort())
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	cfg.Flags(fs)
 	path := fs.String("o", "snapshot.png", "new PNG or JPEG file")

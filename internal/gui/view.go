@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"kvm-hub/internal/capture"
 	"kvm-hub/internal/wayland"
 )
 
@@ -180,7 +179,7 @@ func (a *app) settings(c *ui.Context) {
 			changed = true
 		}
 		if ui.Select(c, &d.Video.Format, formats).Width(92).Changed() || changed {
-			a.modes = capture.Modes(a.videoPath(d.Video.Device), d.Video.Format)
+			a.modes = a.driver.Modes(a.videoPath(d.Video.Device), d.Video.Format)
 		}
 		var sizes, rates []string
 		for _, m := range a.modes {

@@ -8,16 +8,19 @@ import (
 	"os/signal"
 	"syscall"
 
+	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/gui"
 	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
 )
 
 func main() {
-	cfg, err := settings.Load()
+	driver := local.Provider{}
+	defaults := settings.Defaults(driver.Devices(), driver.DefaultPort())
+	cfg, err := settings.Load(defaults)
 	if err != nil {
 		log.Printf("ignored settings: %v", err)
-		cfg = settings.Defaults()
+		cfg = defaults
 	}
 	cfg.Flags(flag.CommandLine)
 	flag.IntVar(&cfg.WindowWidth, "window-width", cfg.WindowWidth, "initial width in DIPs")
@@ -28,7 +31,7 @@ func main() {
 	flag.StringVar(&cfg.Area, "active", cfg.Area, "active x,y,width,height")
 	flag.IntVar(&cfg.PreviewFPS, "preview-fps", cfg.PreviewFPS, "limit texture updates per second (0 follows source)")
 	flag.BoolVar(&cfg.Continuous, "continuous", cfg.Continuous, "also redraw identical frames")
-	var launch gui.Launch
+	launch := gui.Launch{Backend: driver}
 	flag.BoolVar(&launch.Desktop, "desktop", false, "open local desktop directly")
 	flag.BoolVar(&launch.MCP, "mcp", false, "start the local read-only MCP service")
 	flag.BoolVar(&launch.Images, "allow-images", false, "allow explicit MCP screenshots")

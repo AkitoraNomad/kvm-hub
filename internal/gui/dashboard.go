@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"time"
 
+	"kvm-hub/internal/backend"
 	"kvm-hub/internal/mcp"
 	"kvm-hub/internal/vision"
 )
 
 // Launch options are session-scoped. Granting access never changes persisted settings.
 type Launch struct {
+	Backend              backend.Provider
 	Desktop, MCP, Images bool
 	Provider             vision.PerceptionProvider
 }

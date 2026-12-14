@@ -12,9 +12,10 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"kvm-hub/internal/backend"
+	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/hid"
-	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/vision"
 )
 
@@ -94,7 +95,7 @@ func TestControlMCP(t *testing.T) {
 	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
 	go feed.Run(ctx, capture.Config{}, true, func() {})
 	engine := vision.New(feed, image.Rectangle{}, d)
-	session := kvm.NewSession(d)
+	session := local.NewControl(feed, d)
 	defer session.Close()
 	until(t, func() bool { return session.State().Ready && engine.Status().Online })
 	g := New(engine, Options{Input: session})
@@ -191,7 +192,7 @@ func TestDesktopKeysOptIn(t *testing.T) {
 	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
 	go feed.Run(ctx, capture.Config{}, true, func() {})
 	v := vision.New(feed, image.Rectangle{}, d)
-	session := kvm.NewSession(d)
+	session := local.NewControl(feed, d)
 	defer session.Close()
 	until(t, func() bool { return session.State().Ready && v.Status().Online })
 	g := New(v, Options{Input: session, DesktopKeys: true})
@@ -303,7 +304,7 @@ func TestIDEKeyChecksOutsideOCRRegion(t *testing.T) {
 	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
 	go feed.Run(ctx, capture.Config{}, true, func() {})
 	v := vision.New(feed, image.Rectangle{}, d)
-	session := kvm.NewSession(d)
+	session := local.NewControl(feed, d)
 	defer session.Close()
 	until(t, func() bool { return session.State().Ready && v.Status().Online })
 	g := New(v, Options{Input: session, IDEKeys: true})
@@ -319,7 +320,7 @@ func TestIDEKeyChecksOutsideOCRRegion(t *testing.T) {
 		s, err := v.Snapshot()
 		return err == nil && s.Gray.GrayAt(63, 31).Y == 255
 	})
-	_, err = g.act(ctx, "key", target{FrameID: o.ID}, nil, []string{"KEY CTRL B"})
+	_, err = g.act(ctx, target{FrameID: o.ID}, backend.Action{Kind: "key", Keys: "CTRL B"})
 	if err == nil || !strings.Contains(err.Error(), "target or screen changed") {
 		t.Fatal("expected rejection after redraw", err)
 	}
@@ -337,7 +338,7 @@ func TestIDEKeyPermission(t *testing.T) {
 	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
 	go feed.Run(ctx, capture.Config{}, true, func() {})
 	v := vision.New(feed, image.Rectangle{}, d)
-	session := kvm.NewSession(d)
+	session := local.NewControl(feed, d)
 	defer session.Close()
 	until(t, func() bool { return session.State().Ready && v.Status().Online })
 	g := New(v, Options{Input: session, IDEKeys: true})

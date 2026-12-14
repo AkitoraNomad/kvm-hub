@@ -19,6 +19,8 @@ type Opener func(Config) (Source, error)
 
 type Stats struct {
 	Format
+	Stamp
+	Source                                              string
 	Frames, Skipped, Invalid, Gaps, Repeated, Backwards uint64
 	First, Last                                         time.Time
 	FirstDriverNS, LastDriverNS                         int64
@@ -57,15 +59,24 @@ func (s Stats) Rates() (float64, float64) {
 // Feed keeps only the most recent changed frame. A slow client should Clone
 // then Release before performing work. notify must not block.
 type Feed struct {
-	Open    Opener // optional, defaults to V4L2
-	mu      sync.Mutex
-	current *Frame
-	version uint64
-	stats   Stats
-	err     error
+	Open                Opener // optional, defaults to V4L2
+	mu                  sync.Mutex
+	current             *Frame
+	version, generation uint64
+	stats               Stats
+	err                 error
 }
 
-func (s *Feed) Status() (Stats, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.stats, s.err }
+func (s *Feed) Status() (Stats, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.stats
+	st.Source = "v4l2"
+	if s.current != nil {
+		st.Generation, st.Version = s.current.Generation, s.version
+	}
+	return st, s.err
+}
 func (s *Feed) Latest(after uint64) (*Frame, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -77,13 +88,18 @@ func (s *Feed) Latest(after uint64) (*Frame, uint64) {
 
 func (s *Feed) replace(f *Frame, e error) {
 	s.mu.Lock()
-	old := s.current
-	s.current, s.err = f, e
-	s.version++
+	old := s.swapLocked(f, e)
 	s.mu.Unlock()
 	if old != nil {
 		old.Release()
 	}
+}
+
+func (s *Feed) swapLocked(f *Frame, e error) *Frame {
+	old := s.current
+	s.current, s.err = f, e
+	s.version++
+	return old
 }
 
 func (s *Feed) Run(ctx context.Context, cfg Config, dedup bool, notify func()) {
@@ -92,13 +108,14 @@ func (s *Feed) Run(ctx context.Context, cfg Config, dedup bool, notify func()) {
 	if open == nil {
 		open = func(c Config) (Source, error) { return Open(c) }
 	}
-	for gen := uint64(1); ctx.Err() == nil; gen++ {
+	for ctx.Err() == nil {
 		cam, e := open(cfg)
 		if e == nil {
 			s.mu.Lock()
 			s.stats = Stats{}
 			s.mu.Unlock()
-			e = s.read(ctx, cam, gen, dedup, notify)
+			s.generation++
+			e = s.read(ctx, cam, s.generation, dedup, notify)
 			cam.Close()
 		}
 		s.replace(nil, e)
@@ -122,19 +139,23 @@ func (s *Feed) read(ctx context.Context, c Source, gen uint64, dedup bool, notif
 		}
 		f.Generation = gen
 		// The reader alone replaces current. Exact comparison preserves small cursor changes.
-		same := dedup && s.current != nil && bytes.Equal(s.current.Data, f.Data)
+		same := dedup && s.current != nil && s.current.Format == f.Format && bytes.Equal(s.current.Data, f.Data)
 		s.mu.Lock()
 		s.stats.Observe(f)
 		s.stats.Invalid = c.InvalidFrames()
 		if same {
 			s.stats.Skipped++
-		}
-		s.mu.Unlock()
-		if same {
+			s.mu.Unlock()
 			f.Release()
 			continue
 		}
-		s.replace(f, nil)
+		// Publish pixels and capture time together. Return the old buffer
+		// outside the lock so driver work never stalls preview readers.
+		old := s.swapLocked(f, nil)
+		s.mu.Unlock()
+		if old != nil {
+			old.Release()
+		}
 		notify()
 	}
 }

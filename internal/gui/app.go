@@ -16,16 +16,16 @@ import (
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/unix"
 
+	"kvm-hub/internal/backend"
 	"kvm-hub/internal/capture"
-	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/wayland"
 )
 
 type connection struct {
-	bridge *hid.Bridge
-	err    error
+	control backend.Control
+	err     error
 }
 
 type app struct {
@@ -35,12 +35,13 @@ type app struct {
 	win               *mygo.Window
 	native            *wayland.Window
 	theme             *ui.Theme
-	feed              *capture.Feed
+	driver            backend.Provider
+	feed              backend.Video
 	cancel            context.CancelFunc
 	opening           chan connection
 	videoDone         chan struct{}
 	saving            chan string
-	bridge            *hid.Bridge
+	reopen            bool
 	input             input
 	preview           preview
 	panel             bool
@@ -59,10 +60,16 @@ type app struct {
 	timed             bool
 }
 
+func (a *app) updateVideoNode() {
+	a.videoNode = a.driver.DisplayNode(a.cfg.Video.Device)
+	if a.videoNode == "" {
+		a.videoNode = "未选择"
+	}
+}
 func (a *app) startVideo() {
 	a.stopVideo()
-	a.videoNode = displayNode(a.cfg.Video.Device)
-	a.feed = &capture.Feed{}
+	a.updateVideoNode()
+	a.feed = a.driver.NewVideo()
 	a.views = 0
 	a.metrics = ""
 	a.lastTick = time.Now()
@@ -82,7 +89,7 @@ func (a *app) startVideo() {
 			send()
 		}
 	}
-	go func(feed *capture.Feed, cfg settings.Settings, done chan struct{}) {
+	go func(feed backend.Video, cfg settings.Settings, done chan struct{}) {
 		defer close(done)
 		if cfg.PreviewFPS == 0 {
 			feed.Run(ctx, cfg.Video, !cfg.Continuous, notify)
@@ -168,14 +175,11 @@ func (a *app) disconnect() {
 		a.input.session.Close()
 		a.input.session = nil
 	}
-	if a.bridge != nil {
-		a.bridge.Close()
-		a.bridge = nil
-	}
 }
 
 func (a *app) connect() {
 	if a.opening != nil {
+		a.reopen = true
 		return
 	}
 	a.disconnect()
@@ -184,8 +188,9 @@ func (a *app) connect() {
 		return
 	}
 	a.opening = make(chan connection, 1)
+	driver, frames := a.driver, a.feed
 	go func(path string, ch chan connection) {
-		b, err := hid.Open(path)
+		b, err := driver.OpenControl(frames, path, false)
 		ch <- connection{b, err}
 	}(a.cfg.Port, a.opening)
 }
@@ -199,7 +204,7 @@ func (a *app) shutdown() {
 		fmt.Fprintln(os.Stderr, <-a.saving)
 	}
 	if a.opening != nil {
-		if b := (<-a.opening).bridge; b != nil {
+		if b := (<-a.opening).control; b != nil {
 			b.Close()
 		}
 	}
@@ -221,14 +226,19 @@ func (a *app) poll() {
 	select {
 	case res := <-a.opening:
 		a.opening = nil
-		if res.err != nil {
+		if a.reopen {
+			a.reopen = false
+			if res.control != nil {
+				res.control.Close()
+			}
+			a.connect()
+		} else if res.err != nil {
 			a.notice = res.err.Error()
 			if errors.Is(res.err, os.ErrNotExist) {
 				a.retryAt = time.Now().Add(3 * time.Second)
 			}
 		} else {
-			a.bridge = res.bridge
-			a.input.session = kvm.NewSession(res.bridge)
+			a.input.session = res.control
 			a.notice = ""
 		}
 	default:
@@ -253,7 +263,7 @@ func (a *app) poll() {
 		a.input.release()
 	}
 	if elapsed := time.Since(a.lastTick); elapsed >= time.Second {
-		a.videoNode = displayNode(a.cfg.Video.Device)
+		a.updateVideoNode()
 		fps, _ := s.Rates()
 		a.sampleRate(s.Frames, elapsed)
 		a.metrics = fmt.Sprintf("采集 %.1f fps     预览 %.1f fps     取帧 %.2f ms     跳过 %d     缺口 %d", fps, float64(a.preview.frames-a.views)/elapsed.Seconds(), float64(a.preview.latency)/1e6, s.Skipped, s.Gaps)
@@ -325,26 +335,16 @@ func (a *app) edit() {
 	a.input.release()
 	a.panel = true
 	a.draft = a.cfg
-	a.videoChoices(capture.Devices())
+	a.videoChoices(a.driver.Devices())
 	a.ports = []string{"off"}
-	a.ports = append(a.ports, hid.Ports()...)
+	a.ports = append(a.ports, a.driver.Ports()...)
 	if a.cfg.Port != "" && !slices.Contains(a.ports, a.cfg.Port) {
 		a.ports = append(a.ports, a.cfg.Port)
 	}
 	a.size = fmt.Sprintf("%dx%d", a.cfg.Video.Width, a.cfg.Video.Height)
 	a.rate = fmt.Sprint(a.cfg.Video.FPS)
 	a.limit = fmt.Sprint(a.cfg.PreviewFPS)
-	a.modes = capture.Modes(a.cfg.Video.Device, a.cfg.Video.Format)
-}
-
-func displayNode(path string) string {
-	if path == "" {
-		return "未选择"
-	}
-	if node, err := filepath.EvalSymlinks(path); err == nil {
-		return node
-	}
-	return filepath.Base(path)
+	a.modes = a.driver.Modes(a.cfg.Video.Device, a.cfg.Video.Format)
 }
 
 // Keep the short node in the selector and the corresponding stable link
@@ -442,7 +442,10 @@ func (m *measurement) report(s capture.Stats) {
 
 // Run's timed mode only measures preview. No serial device is opened.
 func Run(ctx context.Context, cfg settings.Settings, duration time.Duration, launch Launch) error {
-	a := &app{cfg: cfg, timed: duration > 0, theme: ui.DarkTheme(), lastTick: time.Now()}
+	if launch.Backend == nil {
+		return errors.New("missing device backend")
+	}
+	a := &app{driver: launch.Backend, cfg: cfg, timed: duration > 0, theme: ui.DarkTheme(), lastTick: time.Now()}
 	a.home = duration == 0 && !launch.Desktop
 	a.display.Store(!a.home)
 	a.images = launch.Images
