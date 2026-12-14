@@ -181,31 +181,47 @@ func point(o vision.Observation, t target) (image.Point, image.Rectangle, error)
 	return image.Point{}, image.Rectangle{}, errors.New("expected a confident element or a point within the latest observation")
 }
 
-// An entire scan shares this cancellation slot with ordinary actions.
+const inputInterval = 150 * time.Millisecond
+
+// Reserve the single input slot before waiting. Keep the mutex free for
+// release/disconnect, and claim and recheck the observation after the wait.
 func (g *Gateway) begin(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc, error) {
 	c := &g.control
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if parent.Err() != nil || c.closed || c.cancel != nil || time.Since(c.last) < 150*time.Millisecond {
-		return nil, nil, errors.New("control unavailable or rate limited")
+	if c.closed || c.cancel != nil {
+		c.mu.Unlock()
+		return nil, nil, errors.New("control unavailable or busy")
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	c.cancel = cancel
-	c.last = time.Now()
-	return ctx, func() {
+	delay := inputInterval - time.Since(c.last)
+	c.mu.Unlock()
+
+	finish := func() {
 		cancel()
 		c.mu.Lock()
 		c.cancel = nil
 		c.mu.Unlock()
-	}, nil
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		finish()
+		return nil, nil, err
+	}
+	return ctx, finish, nil
 }
 
 func diffNavigation(a backend.Action) bool {
 	return a.Kind == "move" || a.Kind == "scroll" && !a.ShiftWheel || a.Kind == "key" && a.Keys == "ESC"
 }
 
-// A caret is a thin, densely changed vertical stroke. Never relax the
-// check for pointer targets, text, editing, submission or arbitrary keys.
+// Capture can widen a caret and leave gaps along its edges. Require a
+// vertical shape and at least one changed pixel per row on average.
 func caretBlink(change vision.Change, a backend.Action, area image.Rectangle) bool {
 	if a.Kind != "key" {
 		return false
@@ -217,7 +233,8 @@ func caretBlink(change vision.Change, a backend.Action, area image.Rectangle) bo
 	}
 	r := change.Bounds.Rect()
 	changed := int(change.Ratio*float64(area.Dx()*area.Dy()) + 0.5)
-	return change.Ratio < 0.0003 && r.Dx() >= 1 && r.Dx() <= 2 && r.Dy() >= 8 && r.Dy() <= 40 && changed == r.Dx()*r.Dy()
+	return change.Ratio < 0.0003 && r.Dx() >= 1 && r.Dx() <= 8 &&
+		r.Dy() >= 8 && r.Dy() <= 40 && r.Dy() >= 2*r.Dx() && changed >= r.Dy()
 }
 
 func (g *Gateway) act(parent context.Context, t target, a backend.Action) (response, error) {
@@ -292,5 +309,16 @@ func (g *Gateway) perform(ctx context.Context, current vision.Sample, a backend.
 	a.CheckedAt = current.At
 	a.Size = current.Gray.Bounds().Size()
 	a.Active = current.Active
+
+	// Count each dispatch, including scan moves and uncertain deliveries.
+	// Preflight failures never reach the backend or start a new interval.
+	c := &g.control
+	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.last = time.Now()
+	c.mu.Unlock()
 	return g.options.Input.Perform(ctx, a)
 }

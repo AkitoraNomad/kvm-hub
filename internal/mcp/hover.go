@@ -14,7 +14,7 @@ import (
 type hoverRequest struct {
 	FrameID string  `json:"frame_id" jsonschema:"Latest observation covering all pointer positions. A fresh diff is sufficient."`
 	Points  [][]int `json:"points" jsonschema:"1..16 [x,y] icon centers in scan order. No clicks."`
-	ROI     []int   `json:"roi" jsonschema:"Tooltip text area [left,top,right,bottom] outside the pointer positions. Keep small."`
+	ROI     []int   `json:"roi" jsonschema:"Popup area [left,top,right,bottom] excluding pointer positions. Cover entire thumbnails, including previews. Maximum 524288 pixels."`
 	Query   string  `json:"query" jsonschema:"Case-insensitive substring of a newly changed OCR line to stop on."`
 	Dwell   int     `json:"dwell_ms,omitempty" jsonschema:"150..1200 per icon before reading the tooltip. Default 550."`
 }
@@ -42,6 +42,20 @@ func scanChanged(base, current vision.Sample, tip image.Rectangle) bool {
 	popup := vision.Compare(base, current, tip)
 	area := float64(base.Active.Dx() * base.Active.Dy())
 	return all.Ratio*area-popup.Ratio*float64(tip.Dx()*tip.Dy()) > 0.02*area
+}
+
+// Only the previous hover can obscure the edge of a nearby icon. Keep
+// the new target's center strict even when the two footprints overlap.
+func iconChanged(base, current vision.Sample, p image.Point, r, previous image.Rectangle) bool {
+	d := vision.Compare(base, current, r)
+	if !d.Changed {
+		return false
+	}
+	if !d.Bounds.Rect().In(previous) {
+		return true
+	}
+	center := image.Rect(p.X-3, p.Y-3, p.X+4, p.Y+4).Intersect(r)
+	return vision.Compare(base, current, center).Changed
 }
 
 func (g *Gateway) hoverScan(parent context.Context, req hoverRequest) (hoverResult, error) {
@@ -73,7 +87,7 @@ func (g *Gateway) hoverScan(parent context.Context, req hoverRequest) (hoverResu
 		}
 	}
 	prior := base
-	var mask image.Rectangle
+	var mask, previous image.Rectangle
 	for _, xy := range req.Points {
 		p, r, _ := point(o, target{Point: xy})
 		before, err := g.engine.Recheck(ctx, prior)
@@ -82,7 +96,7 @@ func (g *Gateway) hoverScan(parent context.Context, req hoverRequest) (hoverResu
 		}
 		// Recheck the original icon and any intervening screen changes. The
 		// previous hover itself is expected to change the tooltip region.
-		if scanChanged(base, before, mask) || vision.Compare(base, before, r).Changed {
+		if scanChanged(base, before, mask) || iconChanged(base, before, p, r, previous) {
 			return out, errors.New("target or screen changed, observe again")
 		}
 		if err := g.perform(ctx, before, backend.Action{Kind: "move", Point: p}); err != nil {
@@ -98,6 +112,7 @@ func (g *Gateway) hoverScan(parent context.Context, req hoverRequest) (hoverResu
 			return out, err
 		}
 		mask = tip
+		previous = image.Rect(p.X-24, p.Y-24, p.X+25, p.Y+25)
 		if scanChanged(base, after, mask) {
 			return out, errors.New("target or screen changed, observe again")
 		}

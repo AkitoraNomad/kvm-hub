@@ -133,7 +133,6 @@ func TestControlMCP(t *testing.T) {
 	call("kvm_read", true, map[string]any{"mode": "diff"})
 	diff, _ := engine.Latest()
 	call("kvm_click", false, map[string]any{"frame_id": diff.ID, "point": []int{12, 10}})
-	time.Sleep(160 * time.Millisecond)
 	first = observe("Open")
 	click := map[string]any{"frame_id": first.ID, "element_id": first.Elements[0].ID}
 	if r := call("kvm_click", true, click); !strings.Contains(r, "screen_changed") {
@@ -150,7 +149,6 @@ func TestControlMCP(t *testing.T) {
 	}
 	call("kvm_click", false, click)
 	second := observe("Name")
-	time.Sleep(160 * time.Millisecond)
 	call("kvm_type_text", true, map[string]any{"frame_id": second.ID, "text": "a"})
 	third := observe("a")
 	call("kvm_key_combo", false, map[string]any{"frame_id": third.ID, "keys": "CTRL ALT DELETE"})
@@ -159,10 +157,8 @@ func TestControlMCP(t *testing.T) {
 	d.state = 0
 	d.mu.Unlock()
 	until(t, func() bool { s, _ := engine.Snapshot(); return s.Gray != nil && s.Gray.Pix[0] == 0 })
-	time.Sleep(160 * time.Millisecond)
 	call("kvm_click", false, map[string]any{"frame_id": third.ID, "point": []int{12, 10}})
 	fourth := observe("Open")
-	time.Sleep(160 * time.Millisecond)
 	finished := make(chan error, 1)
 	go func() {
 		res, e := client.CallTool(ctx, &sdk.CallToolParams{Name: "kvm_drag", Arguments: map[string]any{"frame_id": fourth.ID, "point": []int{10, 10}, "end": []int{40, 10}}})
@@ -366,7 +362,6 @@ func TestIDEKeyPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	key(diff.ID, "CTRL B", false)
-	time.Sleep(160 * time.Millisecond)
 	for _, keys := range []string{"CTRL B", "CTRL ALT B"} {
 		o, err := v.Observe(ctx, nil)
 		if err != nil {
@@ -376,7 +371,6 @@ func TestIDEKeyPermission(t *testing.T) {
 		key(o.ID, "ALT F2", false)
 		key(o.ID, keys, true)
 		key(o.ID, keys, false)
-		time.Sleep(160 * time.Millisecond)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

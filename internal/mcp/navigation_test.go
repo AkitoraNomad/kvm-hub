@@ -148,6 +148,7 @@ type scanFixture struct {
 	*endpoint
 	calls        int
 	switchWindow bool
+	cursorOffset int
 }
 
 func (f *scanFixture) Sample(ctx context.Context, after capture.Stamp, rgb bool) (capture.Sample, error) {
@@ -155,6 +156,10 @@ func (f *scanFixture) Sample(ctx context.Context, after capture.Stamp, rgb bool)
 	if s.Gray != nil {
 		s.Gray.Pix[8*s.Gray.Stride+8] = s.Gray.Pix[0]
 		s.Gray.Pix[0] = 0
+		if f.cursorOffset != 0 && len(f.requests) == 1 {
+			p := f.requests[0].Point
+			s.Gray.Pix[s.Gray.PixOffset(p.X+f.cursorOffset, p.Y+1)] = 255
+		}
 		if f.switchWindow && len(f.requests) > 0 {
 			for i := range s.Gray.Pix {
 				s.Gray.Pix[i] = 255
@@ -171,6 +176,40 @@ func (f *scanFixture) Recognize(_ context.Context, _ *image.Gray, _ image.Rectan
 		text = "DBeaver 21.2"
 	}
 	return []vision.Element{{Bounds: vision.Box{8, 8, 30, 18}, Text: text, Confidence: .95}}, nil
+}
+
+func TestDenseHover(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		step, offset int
+		ok           bool
+	}{
+		{"pointer edge", 32, 20, true},
+		{"outside pointer", 32, 25, false},
+		{"new center", 24, 24, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &scanFixture{endpoint: &endpoint{stamp: capture.Stamp{Generation: 1, Version: 1}}, cursorOffset: tc.offset}
+				v := vision.New(f, image.Rectangle{}, f)
+				g := New(v, Options{Input: f, MoveOnly: true})
+				ctx := t.Context()
+				o, err := v.Read(ctx, []int{0, 20, 64, 32}, "diff")
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := hoverRequest{FrameID: o.ID, Points: [][]int{{12, 26}, {12 + tc.step, 26}}, ROI: []int{0, 0, 32, 20}, Query: "DBeaver", Dwell: 150}
+				out, err := g.hoverScan(ctx, req)
+				if tc.ok {
+					if err != nil || out.Point == nil || out.Checked != 2 || len(f.requests) != 2 {
+						t.Fatal(out, err, f.requests)
+					}
+				} else if err == nil || len(f.requests) != 1 || !strings.Contains(err.Error(), "observe again") {
+					t.Fatal(err, f.requests)
+				}
+			})
+		})
+	}
 }
 
 func TestHoverTool(t *testing.T) {
@@ -255,4 +294,110 @@ func TestHoverScan(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCapturedCaret(t *testing.T) {
+	area := image.Rect(0, 0, 1920, 1080)
+	a := vision.Sample{Gray: image.NewGray(area)}
+	b := vision.Sample{Gray: image.NewGray(area)}
+	for _, r := range []image.Rectangle{image.Rect(798, 407, 804, 425), image.Rect(693, 154, 699, 172)} {
+		clear(b.Gray.Pix)
+		// A solid core and discontinuous luma fringes in the reported boxes.
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			i := b.Gray.PixOffset(r.Min.X, y)
+			b.Gray.Pix[i+2] = 200
+			b.Gray.Pix[i+y%6] = 17
+		}
+		d := vision.Compare(a, b, area)
+		if d.Bounds.Rect() != r || !caretBlink(d, backend.Action{Kind: "key", Keys: "END"}, area) {
+			t.Fatal(d)
+		}
+		if caretBlink(d, backend.Action{Kind: "key", Keys: "BACKSPACE"}, area) {
+			t.Fatal("editing accepted a changed screen")
+		}
+	}
+	nav := backend.Action{Kind: "key", Keys: "END"}
+	for _, d := range []vision.Change{
+		{Bounds: vision.Box{0, 0, 9, 20}, Ratio: 0.00005},
+		{Bounds: vision.Box{0, 0, 8, 8}, Ratio: 0.00002},
+		{Bounds: vision.Box{0, 0, 6, 18}, Ratio: 0.0003},
+		{Bounds: vision.Box{0, 0, 6, 18}, Ratio: 2.0 / (1920 * 1080)},
+	} {
+		if caretBlink(d, nav, area) {
+			t.Fatal("accepted non-caret", d)
+		}
+	}
+}
+
+type timedScreen struct {
+	*endpoint
+	changeAt time.Time
+}
+
+func (e *timedScreen) Sample(ctx context.Context, after capture.Stamp, rgb bool) (capture.Sample, error) {
+	if !e.changeAt.IsZero() && !time.Now().Before(e.changeAt) {
+		e.stamp.Version++
+		e.changeAt = time.Time{}
+	}
+	return e.endpoint.Sample(ctx, after, rgb)
+}
+
+func TestInputPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &timedScreen{endpoint: &endpoint{stamp: capture.Stamp{Generation: 1, Version: 1}}}
+		v := vision.New(e, image.Rectangle{}, &desktop{})
+		g := New(v, Options{Input: e})
+		ctx := t.Context()
+		observe := func() target {
+			o, err := v.Read(ctx, nil, "diff")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return target{FrameID: o.ID, Point: []int{0, 0}, SkipWait: true}
+		}
+		scroll := func(ctx context.Context, dst target) error {
+			_, err := g.act(ctx, dst, backend.Action{Kind: "scroll", Vertical: 1})
+			return err
+		}
+		start := time.Now()
+		if err := scroll(ctx, observe()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+		if err := scroll(ctx, observe()); err != nil || time.Since(start) != 150*time.Millisecond {
+			t.Fatal(err, time.Since(start))
+		}
+
+		// During the remaining interval the screen changes under the pointer.
+		stale := observe()
+		e.changeAt = time.Now().Add(50 * time.Millisecond)
+		if err := scroll(ctx, stale); err == nil || !strings.Contains(err.Error(), "observe again") || len(e.requests) != 2 {
+			t.Fatal(err, e.requests)
+		}
+		// Refusal must not add a second interval.
+		if err := scroll(ctx, observe()); err != nil || time.Since(start) != 300*time.Millisecond {
+			t.Fatal(err, time.Since(start))
+		}
+
+		done := make(chan error, 1)
+		for _, reason := range []string{"parent", "release", "stop"} {
+			next := observe()
+			parent, cancel := context.WithCancel(ctx)
+			go func() { done <- scroll(parent, next) }()
+			synctest.Wait()
+			if err := scroll(ctx, next); err == nil || !strings.Contains(err.Error(), "busy") {
+				t.Fatal("queued concurrent action", err)
+			}
+			if reason == "parent" {
+				cancel()
+			} else {
+				g.cancelInput(reason == "stop")
+			}
+			err := <-done
+			cancel()
+			if !errors.Is(err, context.Canceled) || len(e.requests) != 3 || time.Since(start) != 300*time.Millisecond {
+				t.Fatal(reason, err, e.requests)
+			}
+		}
+	})
 }
