@@ -87,6 +87,11 @@ class OCR:
 
     def read_line(self, gray):
         h, w = gray.shape
+        # Expand only low-contrast lines. Leave near-flat capture noise and
+        # normal text alone. Never infer characters from a Java dictionary.
+        lo, hi, _, _ = cv2.minMaxLoc(gray)
+        if 16 <= hi-lo < 96:
+            gray = cv2.normalize(gray, None, 20, 240, cv2.NORM_MINMAX)
         if w <= 32*h:
             return self.line(gray)
         # Prefer a column of background near a natural word boundary.
@@ -129,18 +134,24 @@ def runs(active):
     return [(int(a), int(b)) for a, b in edges.reshape(-1, 2)]
 
 
-def foreground(gray):
+def foreground(gray, dense=False):
     # Relative contrast handles light and dark text blocks identically.
     bg = int(np.median(gray))
     delta = cv2.absdiff(gray, bg)
     level, _ = cv2.threshold(delta, 0, 255, cv2.THRESH_OTSU)
-    return delta > max(12, level*.7)
+    threshold = max(12, level*.7)
+    if dense:
+        # A dark declaration can dominate Otsu's global threshold and
+        # erase adjacent pale annotations. Limit it per row on flat backgrounds.
+        if np.count_nonzero(delta <= 6) >= gray.size * .7:
+            threshold = np.clip(delta.max(axis=1, keepdims=True)*.35, 12, threshold)
+    return delta > threshold
 
 
 def block_boxes(gray):
     """Project lines before detection downscaling for dense, single-column text."""
     h, w = gray.shape
-    mask = foreground(gray)
+    mask = foreground(gray, dense=True)
     # A lone closing brace may have just one foreground pixel per row.
     rows = mask.any(axis=1)
     rows[1:-1] |= rows[:-2] & rows[2:]
