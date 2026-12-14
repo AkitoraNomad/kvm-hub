@@ -12,9 +12,9 @@ import (
 	"kvm-hub/scripts"
 )
 
-// OpenRegion selects a local provider for interactive selections only. An
-// explicit backend always wins and remains shared with MCP.
-func (c *Config) OpenRegion(base vision.PerceptionProvider) (vision.PerceptionProvider, func()) {
+// OpenGUI selects one lazy local backend for the GUI reader and its MCP
+// service. Standalone MCP keeps its own explicit configuration.
+func (c *Config) OpenGUI(base vision.PerceptionProvider) (vision.PerceptionProvider, func()) {
 	if c.language != "auto" || c.worker != "" {
 		return base, func() {}
 	}
@@ -34,31 +34,31 @@ func (c *Config) OpenRegion(base vision.PerceptionProvider) (vision.PerceptionPr
 	}
 	// Do not execute a script or import Python modules from the current directory.
 	w := &worker{path: "python3", args: []string{"-I", "-c", scripts.PPOCR}, env: []string{"KVM_OCR_MODELS=" + dir}}
-	return &regionOCR{primary: w, fallback: base}, w.close
+	return &guiOCR{primary: w, fallback: base}, w.close
 }
 
-type regionOCR struct {
+type guiOCR struct {
 	primary  *worker
 	fallback vision.PerceptionProvider
 	failed   atomic.Bool
 }
 
-func (p *regionOCR) Name() string {
+func (p *guiOCR) Name() string {
 	if p.failed.Load() {
 		return "回退 " + p.fallback.Name()
 	}
 	return "PP-OCRv5"
 }
 
-func (p *regionOCR) Recognize(ctx context.Context, g *image.Gray, r image.Rectangle) ([]vision.Element, error) {
+func (p *guiOCR) Recognize(ctx context.Context, g *image.Gray, r image.Rectangle) ([]vision.Element, error) {
 	return p.read(ctx, g, r, "sparse")
 }
 
-func (p *regionOCR) RecognizeBlock(ctx context.Context, g *image.Gray, r image.Rectangle) ([]vision.Element, error) {
+func (p *guiOCR) RecognizeBlock(ctx context.Context, g *image.Gray, r image.Rectangle) ([]vision.Element, error) {
 	return p.read(ctx, g, r, "block")
 }
 
-func (p *regionOCR) read(ctx context.Context, g *image.Gray, r image.Rectangle, mode string) ([]vision.Element, error) {
+func (p *guiOCR) read(ctx context.Context, g *image.Gray, r image.Rectangle, mode string) ([]vision.Element, error) {
 	items, err := p.primary.recognize(ctx, g, r, mode)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -67,7 +67,7 @@ func (p *regionOCR) read(ctx context.Context, g *image.Gray, r image.Rectangle, 
 	if err == nil {
 		return items, nil
 	}
-	fmt.Fprintln(os.Stderr, "region PP-OCR unavailable:", err)
+	fmt.Fprintln(os.Stderr, "GUI PP-OCR unavailable:", err)
 	if b, ok := p.fallback.(vision.BlockProvider); mode == "block" && ok {
 		return b.RecognizeBlock(ctx, g, r)
 	}

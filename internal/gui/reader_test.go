@@ -177,12 +177,12 @@ func TestRegionModel(t *testing.T) {
 	}
 	base, closeBase := cfg.Open()
 	defer closeBase()
-	provider, closeProvider := cfg.OpenRegion(base)
+	provider, closeProvider := cfg.OpenGUI(base)
 	defer closeProvider()
 	a := app{theme: ui.DarkTheme(), cfg: settings.Base()}
 	a.home = true
-	a.ocr, a.regionOCR = base, provider
-	source, err := vision.OpenImage(path, a.regionProvider())
+	a.ocr = provider
+	source, err := vision.OpenImage(path, a.ocr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,5 +232,26 @@ func TestRegionModel(t *testing.T) {
 	}
 	if _, _, err := source.Claim(r.result.ID); err == nil {
 		t.Fatal("GUI authorized source input")
+	}
+}
+
+func TestIDEConsent(t *testing.T) {
+	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Base()}
+	a.home = true
+	a.ocr = sampleOCR{}
+	tt := ui.NewTester(a.view, 1120, 640)
+	if err := tt.Click("允许键鼠"); err != nil || !a.controlEnabled || a.ideKeys {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("IDE 跳转键"); err != nil || !a.ideKeys {
+		t.Fatal(err, tt.Texts())
+	}
+	if err := tt.Click("允许键鼠"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.controlEnabled || a.ideKeys {
+		t.Fatal("IDE shortcuts remained enabled")
 	}
 }

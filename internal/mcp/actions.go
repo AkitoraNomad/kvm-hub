@@ -71,7 +71,7 @@ func (g *Gateway) addActions() {
 		return map[string]bool{"release_requested": true}, nil
 	})
 	for _, kind := range []string{"move", "click", "double_click", "right_click"} {
-		tool(g, "kvm_"+kind, "Perform "+kind+" at a freshly observed target. Re-observe after every action; visual changes alone do not prove success.", false, func(ctx context.Context, t target) (response, error) {
+		tool(g, "kvm_"+kind, "Perform "+kind+" at a freshly observed target. For delayed loads use kvm_wait_change with the original frame_id and stable_ms. Always re-observe to confirm.", false, func(ctx context.Context, t target) (response, error) {
 			return g.act(ctx, kind, t, nil, nil)
 		})
 		if g.options.MoveOnly {
@@ -102,6 +102,9 @@ func (g *Gateway) addActions() {
 		return g.act(ctx, "type", target{FrameID: a.FrameID}, nil, cmds)
 	})
 	desc := "TAB, SHIFT TAB, ESC, CTRL A, arrows, HOME, END, PAGEUP, PAGEDOWN."
+	if g.options.IDEKeys {
+		desc += " Also CTRL B, CTRL ALT B. Verify editor focus and keymap first."
+	}
 	if g.options.DesktopKeys {
 		desc += " Also ENTER, ALT F2, ALT F12, CTRL SHIFT N, CTRL SHIFT A, CTRL F. Verify focus before submitting."
 	}
@@ -109,6 +112,10 @@ func (g *Gateway) addActions() {
 		keys := strings.ToUpper(strings.TrimSpace(a.Keys))
 		switch keys {
 		case "TAB", "SHIFT TAB", "ESC", "CTRL A", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PAGEUP", "PAGEDOWN":
+		case "CTRL B", "CTRL ALT B":
+			if !g.options.IDEKeys {
+				return response{}, errors.New("requires explicit IDE key permission")
+			}
 		case "ENTER", "ALT F2", "ALT F12", "CTRL SHIFT N", "CTRL SHIFT A", "CTRL F":
 			if !g.options.DesktopKeys {
 				return response{}, errors.New("requires explicit desktop key permission")

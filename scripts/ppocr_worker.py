@@ -141,9 +141,10 @@ def block_boxes(gray):
     """Project lines before detection downscaling for dense, single-column text."""
     h, w = gray.shape
     mask = foreground(gray)
-    rows = np.count_nonzero(mask, axis=1) >= 2
+    # A lone closing brace may have just one foreground pixel per row.
+    rows = mask.any(axis=1)
     rows[1:-1] |= rows[:-2] & rows[2:]
-    spans = [(a, b) for a, b in runs(rows) if b-a >= 3]
+    spans = [(a, b) for a, b in runs(rows) if b-a >= 3 and np.count_nonzero(mask[a:b]) >= 5]
     rects = []
     for i, (top, bottom) in enumerate(spans):
         height = bottom-top

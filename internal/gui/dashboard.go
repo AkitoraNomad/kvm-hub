@@ -15,16 +15,17 @@ import (
 
 // Launch options are session-scoped. Granting access never changes persisted settings.
 type Launch struct {
-	Desktop, MCP, Images     bool
-	Provider, RegionProvider vision.PerceptionProvider
+	Desktop, MCP, Images bool
+	Provider             vision.PerceptionProvider
 }
 type dashboard struct {
 	detail         *mcp.Event
 	reader         *regionReader
 	controlEnabled bool
+	ideKeys        bool
 	past           mcp.Metrics
 	home, images   bool
-	ocr, regionOCR vision.PerceptionProvider
+	ocr            vision.PerceptionProvider
 	gateway        *mcp.Gateway
 	listener       *mcp.Listener
 	previous       uint64
@@ -44,6 +45,7 @@ func (a *app) startService() {
 			return
 		}
 		opts.Input = a.input.session
+		opts.IDEKeys = a.ideKeys
 	}
 	g := mcp.New(engine, opts)
 	l, e := g.Listen(mcp.SocketPath())
@@ -64,6 +66,7 @@ func (a *app) stopService() {
 		a.listener = nil
 		a.gateway = nil
 		a.controlEnabled = false
+		a.ideKeys = false
 	}
 }
 func (a *app) navigate(desktop bool) {
@@ -233,10 +236,19 @@ func (a *app) overview(c *ui.Context) {
 							label(c, "结构化观察").TextColor(ink)
 							ui.Checkbox(c, &a.images, "允许截图").Disabled(live)
 							ui.Checkbox(c, &a.controlEnabled, "允许键鼠").Disabled(live)
-							if live && a.controlEnabled {
-								label(c, "进入桌面即接管").TextColor(red)
+							if !a.controlEnabled {
+								a.ideKeys = false
 							}
 						})
+						if a.controlEnabled {
+							row(c).Children(func() {
+								ui.Checkbox(c, &a.ideKeys, "IDE 跳转键").Disabled(live)
+								label(c, "Ctrl+B / Ctrl+Alt+B").TextColor(faint)
+								if live {
+									label(c, "进入桌面即接管").TextColor(red)
+								}
+							})
+						}
 						row(c).Padding(9, 12).Radius(9).Background(base).Children(func() {
 							ui.Text(c, "kvm-mcp -connect").TextColor(ink).FontSize(13)
 							ui.Spacer(c)

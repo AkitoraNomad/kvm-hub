@@ -24,12 +24,12 @@ func (f *testFallback) RecognizeBlock(context.Context, *image.Gray, image.Rectan
 	return nil, nil
 }
 
-func TestRegionAuto(t *testing.T) {
+func TestGUIAuto(t *testing.T) {
 	base := new(testFallback)
 	dir := t.TempDir()
 	t.Setenv("KVM_OCR_MODELS", dir)
 	auto := Config{language: "auto"}
-	p, closeProvider := auto.OpenRegion(base)
+	p, closeProvider := auto.OpenGUI(base)
 	closeProvider()
 	if p != base {
 		t.Fatal("missing weights must preserve default")
@@ -40,14 +40,14 @@ func TestRegionAuto(t *testing.T) {
 		}
 	}
 	for _, cfg := range []Config{{language: "eng"}, {language: "auto", worker: "custom"}} {
-		p, closeProvider := cfg.OpenRegion(base)
+		p, closeProvider := cfg.OpenGUI(base)
 		closeProvider()
 		if p != base {
 			t.Fatal("explicit provider overwritten")
 		}
 	}
 	t.Setenv("PATH", dir) // missing interpreter
-	p, closeProvider = auto.OpenRegion(base)
+	p, closeProvider = auto.OpenGUI(base)
 	defer closeProvider()
 	if p.Name() != "PP-OCRv5" {
 		t.Fatal(p.Name())

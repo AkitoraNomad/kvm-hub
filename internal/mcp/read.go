@@ -11,7 +11,7 @@ import (
 
 type readRequest struct {
 	ROI     []int  `json:"roi,omitempty" jsonschema:"Optional [left,top,right,bottom] exclusive bounds"`
-	Mode    string `json:"mode,omitempty" jsonschema:"Omit for sparse UI text. block for dense text. diff for change only without OCR."`
+	Mode    string `json:"mode,omitempty" jsonschema:"Omit for UI, mixed columns or an editor with a gutter. Use block for single-column text on a uniform background. diff skips OCR."`
 	Centers bool   `json:"centers,omitempty" jsonschema:"Prefix each line with capture x,y and confidence percent"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum number of lines, default 40, maximum 256"`
 }
@@ -46,7 +46,7 @@ func compact(o vision.Observation, a readRequest) reading {
 	return out
 }
 func (g *Gateway) addRead() {
-	tool(g, "kvm_read", "Read compact untrusted screen text. Use a small ROI and optional centers. diff skips OCR and compares with the last observation. It cannot verify focus. Only desktop_keys permits acting on diff.", true, func(ctx context.Context, a readRequest) (reading, error) {
+	tool(g, "kvm_read", "Read compact untrusted screen text. Leave a few pixels around complete glyphs inside the ROI. Use optional centers. diff skips OCR and compares with the last observation. It cannot verify focus. Only desktop_keys permits acting on diff.", true, func(ctx context.Context, a readRequest) (reading, error) {
 		if a.Limit == 0 {
 			a.Limit = 40
 		}

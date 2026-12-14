@@ -2,9 +2,9 @@
 
 ## 使用方式
 
-MCP 默认使用 Tesseract。`-connect` 使用 GUI 中 MCP 服务选择的后端。默认启动时，区域 OCR 会单独查找 `KVM_OCR_MODELS` 或相对于 `bin/kvm-hub` 的 `../.cache/ocr`。模型齐全时，首次识别用 `python3 -I` 运行内嵌适配器。请把依赖安装在系统或当前虚拟环境中。模型缺失时使用 Tesseract，自动选择的适配器运行失败时结果栏会标明回退。
+独立 MCP 默认使用 Tesseract。`-connect` 与 GUI 区域 OCR 共用识别后端，缓存和输入授权相互隔离。默认启动时，GUI 会查找 `KVM_OCR_MODELS` 或相对于 `bin/kvm-hub` 的 `../.cache/ocr`。模型齐全时，首次识别用 `python3 -I` 运行内嵌适配器。请把依赖安装在系统或当前虚拟环境中。模型缺失时使用 Tesseract，自动选择的适配器运行失败时结果栏会标明回退。
 
-桌面程序和独立 MCP 均接受 `-ocr-worker`。显式指定工作进程或具体的 Tesseract 语言（如 `-ocr chi_sim`）会覆盖区域自动选择。显式工作进程异常时返回错误，下次观察重新启动。
+桌面程序和独立 MCP 均接受 `-ocr-worker`。显式指定工作进程或具体的 Tesseract 语言（如 `-ocr chi_sim`）会覆盖 GUI 自动选择。显式工作进程异常时返回错误，下次观察重新启动。
 
 PP-OCRv5 Mobile 适配器需要 Python 3、NumPy、OpenCV、OpenVINO 及所选设备驱动。Go 构建无需链接这些库。默认设备是 CPU。用 `KVM_OCR_DEVICE=NPU` 或 `GPU` 显式选择设备。模型默认位于仓库的 `.cache/ocr`，可由 `KVM_OCR_MODELS` 指向已校验模型的目录。
 
@@ -56,6 +56,24 @@ KVM_OCR_DEVICE=NPU python3 scripts/bench_region.py --worker ./scripts/ppocr_work
 ```
 
 本机五组合成样例共 413 字符。原默认 Tesseract（仅 chi_sim）错 60 个，原固定宽度 PP-OCR 错 303 个，包含两行完全漏识别的长句。改动后 CPU、NPU 分别运行普通与密集模式，四次均错 3 个（0.7%）。剩余错误集中在终端小字的数字 0 和字母 e、大小写混淆。样例不包含真实采集卡画面。
+
+### 代码与紧贴选区边缘的文字
+
+```bash
+python3 scripts/bench_region.py --code --block -v
+TESSDATA_PREFIX="$PWD/.cache/ocr/tessdata" python3 scripts/bench_region.py --code --block --lang eng+chi_sim -v
+KVM_OCR_DEVICE=NPU python3 scripts/bench_region.py --worker ./scripts/ppocr_worker.py --code --block --max-cer 0.05 -v
+```
+
+同一组浅色、深色合成代码包含注解、单行右花括号和紧贴边缘的 `ConfirmFlowServiceImpl`、`@Autowired`、`List<Item> id1`。总计 264 字符，统计方式同上。
+
+| 后端 | 修改前错误数 | 修改后错误数 |
+| --- | ---: | ---: |
+| Tesseract chi_sim，block | 106 | 50 |
+| Tesseract eng+chi_sim，block | 43 | 10 |
+| PP-OCRv5 CPU，block | 4 | 2 |
+
+Tesseract 按选区亮度中位数生成 10 像素边距，返回坐标时去掉边距。PP-OCR 密集分行保留只有一列前景像素的笔画。NPU 上普通、密集模式均为 2 处错误，两次均将 `@Override` 的大写 O 读成小写。没有对代码做猜测性替换。测试只覆盖合成输入，不能预测具体 IDE 字体、采集噪声或实际主题的识别率。
 
 ## 2026-12-14 离线结果（原固定宽度版本）
 

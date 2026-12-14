@@ -10,7 +10,7 @@ import (
 
 type screenRequest struct {
 	ROI  []int  `json:"roi,omitempty" jsonschema:"Optional [left,top,right,bottom] in capture pixels"`
-	Mode string `json:"mode,omitempty" jsonschema:"Omit for UI text or use block for dense text"`
+	Mode string `json:"mode,omitempty" jsonschema:"Omit for UI and mixed columns. Use block for single-column text on a uniform background."`
 }
 type changesRequest struct {
 	screenRequest

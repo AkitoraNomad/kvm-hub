@@ -123,7 +123,9 @@ func TestControlMCP(t *testing.T) {
 		return o
 	}
 	first := observe("Open")
-	call("kvm_key_combo", false, map[string]any{"frame_id": first.ID, "keys": "ENTER"})
+	for _, keys := range []string{"CTRL B", "CTRL ALT B", "ENTER"} {
+		call("kvm_key_combo", false, map[string]any{"frame_id": first.ID, "keys": keys})
+	}
 	call("kvm_key_combo", false, map[string]any{"frame_id": first.ID, "keys": "ALT F2"})
 	call("kvm_read", true, map[string]any{"mode": "diff"})
 	diff, _ := engine.Latest()
@@ -134,7 +136,15 @@ func TestControlMCP(t *testing.T) {
 	if r := call("kvm_click", true, click); !strings.Contains(r, "screen_changed") {
 		t.Fatal(r)
 	}
-	time.Sleep(160 * time.Millisecond)
+	// The original observation remains a read-only baseline after the action.
+	for _, args := range []map[string]any{{"stable_ms": -1}, {"stable_ms": 100, "timeout_ms": 100}, {"min_ratio": 1.01}, {"min_ratio": -1}} {
+		call("kvm_wait_change", false, args)
+	}
+	result := call("kvm_wait_change", true, map[string]any{"frame_id": first.ID, "roi": []int{32, 0, 64, 32}, "stable_ms": 160, "min_ratio": 0.01})
+	var settled vision.Change
+	if err := json.Unmarshal([]byte(result), &settled); err != nil || !settled.Stable || !settled.Changed || settled.TimedOut {
+		t.Fatal(result, err)
+	}
 	call("kvm_click", false, click)
 	second := observe("Name")
 	time.Sleep(160 * time.Millisecond)
@@ -206,6 +216,7 @@ func TestDesktopKeysOptIn(t *testing.T) {
 		t.Fatal(o)
 	}
 	call("kvm_key_combo", map[string]any{"frame_id": o.ID, "keys": "CTRL ALT DELETE"}, false)
+	call("kvm_key_combo", map[string]any{"frame_id": o.ID, "keys": "CTRL B"}, false)
 	call("kvm_key_combo", map[string]any{"frame_id": o.ID, "keys": "ENTER"}, true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -279,5 +290,59 @@ func TestScreenWaitAndDelta(t *testing.T) {
 	}
 	if _, _, err := engine.Claim(m.FrameID); err == nil {
 		t.Fatal("accepted superseded frame")
+	}
+}
+
+func TestIDEKeyPermission(t *testing.T) {
+	d := &desktop{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
+	go feed.Run(ctx, capture.Config{}, true, func() {})
+	v := vision.New(feed, image.Rectangle{}, d)
+	session := kvm.NewSession(d)
+	defer session.Close()
+	until(t, func() bool { return session.State().Ready && v.Status().Online })
+	g := New(v, Options{Input: session, IDEKeys: true})
+	if st := g.status(); !st.IDEKeys || st.DesktopKeys {
+		t.Fatal(st)
+	}
+	c, s := sdk.NewInMemoryTransports()
+	if _, err := g.server.Connect(ctx, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	client, err := sdk.NewClient(&sdk.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	key := func(id, keys string, ok bool) {
+		t.Helper()
+		res, err := client.CallTool(ctx, &sdk.CallToolParams{Name: "kvm_key_combo", Arguments: map[string]any{"frame_id": id, "keys": keys}})
+		if err != nil || res.IsError == ok {
+			t.Fatal(keys, res, err)
+		}
+	}
+	diff, err := v.Read(ctx, nil, "diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key(diff.ID, "CTRL B", false)
+	time.Sleep(160 * time.Millisecond)
+	for _, keys := range []string{"CTRL B", "CTRL ALT B"} {
+		o, err := v.Observe(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key(o.ID, "ENTER", false)
+		key(o.ID, "ALT F2", false)
+		key(o.ID, keys, true)
+		key(o.ID, keys, false)
+		time.Sleep(160 * time.Millisecond)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !slices.Contains(d.cmds, "KEY CTRL B") || !slices.Contains(d.cmds, "KEY CTRL ALT B") || slices.Contains(d.cmds, "KEY ENTER") {
+		t.Fatal(d.cmds)
 	}
 }

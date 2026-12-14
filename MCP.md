@@ -2,7 +2,7 @@
 
 ## 建议先从控制台连接
 
-1. 在项目根目录运行 `CGO_ENABLED=1 go build -o bin/ ./cmd/...`。OCR 默认调用本地 Tesseract，可替换为[独立模型进程](VISION.md)。用 `tesseract --list-langs` 核对可用的 `chi_sim` 和 `eng`，默认使用已安装的这两种语言。可用 `-ocr chi_sim` 等参数指定语言。缺少引擎或语言包时，状态查询和授权截图仍可用。
+1. 在项目根目录运行 `CGO_ENABLED=1 go build -o bin/ ./cmd/...`。GUI 的区域 OCR 与 MCP 共用[本地识别模型](VISION.md)，优先使用已安装的 PP-OCRv5。独立 MCP 和未安装模型的 GUI 默认使用 Tesseract。用 `tesseract --list-langs` 核对可用的 `chi_sim` 和 `eng`，默认使用已安装的这两种语言。可用 `-ocr chi_sim` 等参数指定语言。缺少引擎或语言包时，状态查询和授权截图仍可用。
 2. 打开 `./bin/kvm-hub`，在「服务总览」核对设备，按需勾选权限，点击「启动服务」。直接运行 `./bin/kvm-hub -mcp -port off` 可进入只读服务模式，不打开串口。
 3. 点击「复制配置」得到包含本机绝对路径的 JSON。将它合并到 MCP 客户端配置。桌面程序和 `kvm-mcp` 需要位于同一目录。示例中的路径请按安装位置调整。
 
@@ -41,6 +41,7 @@
 | `-allow-images` | 额外授权显式 PNG 请求 |
 | `-input move -port /dev/ttyUSB0` | 仅允许移动光标和请求释放 |
 | `-input control -port /dev/ttyUSB0` | 显式授权控制工具。会向真实目标发送输入，仅用于可信会话 |
+| `-ide-keys` | 仅独立模式配合 `-input control` 使用，额外授权 Ctrl+B 和 Ctrl+Alt+B，与 `-desktop-keys` 分开授权 |
 | `-desktop-keys` | 仅独立模式配合 `-input control` 启用。允许回车、应用启动器等快捷键以及纯差分观察后的输入。可执行命令，限可信客户端临时使用 |
 
 ## 增量读取与等待
@@ -52,6 +53,21 @@
 
 每个引擎最多保留 4 个区域与布局组合，每个组合保留最新亮度基准及最近 8 个文字版本。换流、版本失效或区域不匹配时，增量查询返回完整替换。最后一个客户端断开会清空观察、缓存和文字版本历史。GUI 中的最近调用由控制台单独管理。首次识别和大面积变化执行整区 OCR。普通模式按 32 像素高的横带检查变化，扩展到相邻文字边界，最多分别刷新两段。更新覆盖一半以上高度、旧结果截断、区域不足 192 像素高或 block 模式时重新识别整区。`kvm_observe` 的 `refreshed` 记录局部刷新范围。
 
+## 在 IDE 中阅读代码
+
+1. 查看 `kvm_status` 中的 `video.ocr`。目录树、含行号或高亮的编辑器先用默认模式。单栏且背景均匀的代码可试 `mode="block"`。Tesseract 只在 block 模式下对亮度中位数低于 128 的选区反色。PP-OCR 按行提取明暗差异，不做反色。两者均可处理浅色背景。
+2. 观察代码时在完整字形周围留几像素余量，避开行号、分隔线和旁栏。若 `@`、`l/I/1` 或方法名有疑问，稍微扩大选区，用另一种模式交叉核对。补边不能还原已切掉的笔画。点击前再用覆盖目标行的窄区域观察，点击点必须仍在该区域内。
+3. 在 GUI 启动服务前，勾选「允许键鼠」及「IDE 跳转键」。`kvm_status` 应返回 `ide_keys:true`。确认目标编辑器焦点和键位后，调用 `kvm_key_combo`，传入最新 OCR 的 `frame_id` 和 `"keys":"CTRL B"` 或 `"keys":"CTRL ALT B"`。其他应用或自定义键位可能产生编辑操作。此授权不包含 Enter、启动器或纯差分输入。停止服务即撤销，`-connect` 不能追加授权。
+4. 双击或跳转后若已知目标文件的独特文字，优先用 `kvm_wait_for` 在编辑器内确认。否则在下一次观察前调用 `kvm_wait_change`，以**动作前最后一次观察**的 `frame_id` 为基准。以下示例的 ROI 只覆盖编辑器正文，按实际布局调整。
+
+```json
+{"frame_id":"动作前的观察编号","roi":[640,180,1680,900],"min_ratio":0.001,"stable_ms":800,"timeout_ms":4000}
+```
+
+每 100 ms 采样一次。示例要求至少 0.1% 的选区像素变化，再连续 800 ms 没有达到该比例的新变化。重绘会重新计时，回到基准画面会重新等待。小范围改动可能低于阈值，可缩小 ROI 或降低 `min_ratio`。默认阈值为 0，任意可见变化均计入。`stable_ms` 默认为 0，须小于超时时间。
+
+等待成功时设置了稳定期的调用会返回 `stable:true`。这只说明观察期间画面稳定，仍需用 `kvm_read` 核对内容。超时返回 `timed_out:true`，先重新观察，不要重放输入。等待不刷新或恢复一次性输入权限。
+
 ## 控制返回长度
 
 优先用 `kvm_read`，保留当前任务所需的文字。需要可靠的元素编号、完整边界或逐行置信度时改用 `kvm_observe`。所有识别结果都可能有误。
@@ -59,7 +75,7 @@
 | 场景 | `kvm_read` 参数示例 | 行为 |
 | --- | --- | --- |
 | 定位菜单 | `{"roi":[0,800,600,1080],"centers":true,"limit":8}` | 每行附上中心像素坐标和置信度百分比 |
-| 读取编辑器或终端 | `{"roi":[640,350,1460,900],"mode":"block"}` | 按单个密集文本块识别，暗底转亮底。返回换行文本 |
+| 读取编辑器或终端 | `{"roi":[640,350,1460,900],"mode":"block"}` | 按单个密集文本块识别，返回换行文本 |
 | 检查变化 | `{"mode":"diff"}` | 跳过 OCR，比较本次区域与上次观察的亮度。首次无基准时省略 `change`。全区域亮度均不超过 24 时标记 `dark:true`，无法据此判定电源状态 |
 
 `source` 为 `ocr`、`cache` 或 `diff`。缓存中存在相同流、尺寸、模式和区域且区域内亮度逐字节相等时复用文字，区域外的变化不影响缓存。Tesseract 对不超过 12 万像素的区域放大 4 倍，不超过 75 万像素的其余区域放大 2 倍。坐标始终映射回采集帧。`limit` 默认 40 行，上限 256，超出返回 `truncated:true`。它只限制返回行数，减少识别工作量要缩小区域。
@@ -79,13 +95,13 @@
 | `kvm_read` | `{"roi":[0,0,800,500],"limit":12}` | 紧凑文字、来源和观察编号，可选坐标或纯差分 |
 | `kvm_observe` | `{"roi":[0,0,800,500]}` | 文字行、置信度、中心点、框、帧编号和变化摘要 |
 | `kvm_find_elements` | `{"query":"设备管理"}` | 新观察中匹配子串的文字行，忽略大小写 |
-| `kvm_wait_change` | `{"frame_id":"…","timeout_ms":1500}` | 亮度变化区域和比例。可指定 ROI，省略帧编号则从当前画面开始，最长等待 15 秒 |
+| `kvm_wait_change` | `{"frame_id":"…","timeout_ms":1500}` | 亮度变化区域和比例。可指定 ROI、`stable_ms` 和 `min_ratio`，省略帧编号则从当前画面开始，最长等待 15 秒 |
 | `kvm_screenshot` | `{"roi":[30,40,410,240]}` | 可选的 PNG 图像与区域元数据 |
 | `kvm_move`、`kvm_click`、`kvm_double_click`、`kvm_right_click` | `{"frame_id":"…","element_id":"…"}` | 也可用 `"point":[x,y]` 代替元素编号 |
 | `kvm_drag` | `{"frame_id":"…","point":[25,38],"end":[85,92]}` | 在观察区域内按下左键、移动并松开 |
 | `kvm_scroll` | `{"frame_id":"…","point":[75,90],"vertical":-1}` | 各轴最多 10 步，可选 `horizontal` |
 | `kvm_type_text` | `{"frame_id":"…","text":"hello"}` | 根据美式物理键盘输入 1 至 96 个可打印 ASCII 字符，不接受回车或制表符 |
-| `kvm_key_combo` | `{"frame_id":"…","keys":"SHIFT TAB"}` | 允许 Tab、Shift+Tab、Esc、Ctrl+A、方向键、Home、End、PageUp、PageDown。独立模式显式开启 `-desktop-keys` 后增加 Enter、Alt+F2、Alt+F12、Ctrl+Shift+N、Ctrl+Shift+A 和 Ctrl+F |
+| `kvm_key_combo` | `{"frame_id":"…","keys":"SHIFT TAB"}` | 允许 Tab、Shift+Tab、Esc、Ctrl+A、方向键、Home、End、PageUp、PageDown。启用 IDE 跳转键后增加 Ctrl+B 和 Ctrl+Alt+B。独立模式显式开启 `-desktop-keys` 后增加 Enter、Alt+F2、Alt+F12、Ctrl+Shift+N、Ctrl+Shift+A 和 Ctrl+F |
 | `kvm_release_all` | `{}` | 取消本服务正在执行的动作并请求释放，不能撤销人工租约 |
 
 资源 `kvm://status` 和 `kvm://observation/latest` 分别返回状态与最近一次完整观察。`kvm_find_elements` 返回筛选结果，最新观察资源保留该次识别的全部文字行。当前元素来自 OCR，没有推断窗口层级或按钮语义。

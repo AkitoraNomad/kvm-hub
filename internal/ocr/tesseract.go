@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"os"
 	"os/exec"
 	"strconv"
@@ -54,6 +55,9 @@ func (t Tesseract) RecognizeBlock(ctx context.Context, gray *image.Gray, r image
 	return t.recognize(ctx, gray, r, "6")
 }
 func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rectangle, psm string) ([]vision.Element, error) {
+	if r.Empty() || !r.In(gray.Bounds()) {
+		return nil, errors.New("invalid Tesseract region")
+	}
 	if t.Language == "" {
 		return nil, errors.New("OCR unavailable: install Tesseract and chi_sim or eng data")
 	}
@@ -63,27 +67,11 @@ func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rect
 	} else if r.Dx()*r.Dy() <= 750000 {
 		scale = 2
 	}
-	// PGM lets us pass raw luminance over stdin, without desktop files.
-	w, h := r.Dx()*scale, r.Dy()*scale
-	img := image.NewGray(image.Rect(0, 0, w, h))
-	if scale > 1 {
-		draw.BiLinear.Scale(img, img.Rect, gray, r, draw.Src, nil)
-	} else {
-		draw.Draw(img, img.Rect, gray, r.Min, draw.Src)
-	}
-	if psm == "6" {
-		dark := 0
-		for _, p := range img.Pix {
-			if p < 128 {
-				dark++
-			}
-		}
-		if dark > len(img.Pix)/2 {
-			for i, p := range img.Pix {
-				img.Pix[i] = 255 - p
-			}
-		}
-	}
+	// A synthetic border keeps tight crops legible without reading outside
+	// the authorized ROI. Remove it when projecting TSV boxes back.
+	const pad = 10
+	img := prepare(gray, r, scale, pad, psm == "6")
+	w, h := img.Rect.Dx(), img.Rect.Dy()
 	header := fmt.Sprintf("P5\n%d %d\n255\n", w, h)
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -97,12 +85,42 @@ func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rect
 	if err != nil {
 		return nil, fmt.Errorf("Tesseract failed (%s), check executable and language packs", t.Language)
 	}
-	return lines(raw, r, scale), nil
+	return lines(raw, r, scale, pad), nil
+}
+
+func prepare(gray *image.Gray, r image.Rectangle, scale, pad int, block bool) *image.Gray {
+	src := gray.SubImage(r).(*image.Gray)
+	var hist [256]int
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		i := src.PixOffset(r.Min.X, y)
+		for _, p := range src.Pix[i : i+r.Dx()] {
+			hist[p]++
+		}
+	}
+	mid := r.Dx() * r.Dy() / 2
+	bg := 0
+	for mid >= hist[bg] {
+		mid -= hist[bg]
+		bg++
+	}
+	img := image.NewGray(image.Rect(0, 0, r.Dx()*scale+2*pad, r.Dy()*scale+2*pad))
+	draw.Draw(img, img.Rect, image.NewUniform(color.Gray{Y: uint8(bg)}), image.Point{}, draw.Src)
+	if scale > 1 {
+		draw.BiLinear.Scale(img, img.Rect.Inset(pad), src, r, draw.Src, nil)
+	} else {
+		draw.Draw(img, img.Rect.Inset(pad), src, r.Min, draw.Src)
+	}
+	if block && bg < 128 {
+		for i, p := range img.Pix {
+			img.Pix[i] = 255 - p
+		}
+	}
+	return img
 }
 
 // Group TSV words by block, paragraph and line. Elements are OCR text
 // regions, never assertions about which OS widgets are actionable.
-func lines(data []byte, r image.Rectangle, scale int) []vision.Element {
+func lines(data []byte, r image.Rectangle, scale, pad int) []vision.Element {
 	var out []vision.Element
 	var key string
 	var bounds image.Rectangle
@@ -113,6 +131,7 @@ func lines(data []byte, r image.Rectangle, scale int) []vision.Element {
 		if count == 0 {
 			return
 		}
+		bounds = bounds.Sub(image.Pt(pad, pad)).Intersect(image.Rect(0, 0, r.Dx()*scale, r.Dy()*scale))
 		b := image.Rect(bounds.Min.X/scale, bounds.Min.Y/scale, (bounds.Max.X+scale-1)/scale, (bounds.Max.Y+scale-1)/scale).Add(r.Min).Intersect(r)
 		if !b.Empty() {
 			out = append(out, vision.Element{Kind: "text", Text: text.String(), Bounds: vision.Box{b.Min.X, b.Min.Y, b.Max.X, b.Max.Y}, Confidence: conf / (100 * float64(count))})

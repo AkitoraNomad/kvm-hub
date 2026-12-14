@@ -53,12 +53,24 @@ def distance(a, b):
     return prev[-1]
 
 
+def code_cases():
+    for dark in (False, True):
+        theme = "dark" if dark else "light"
+        yield theme+"-code", MONO, 12, 18, dark, [
+            "@Override", "public class ConfirmFlowServiceImpl {",
+            "    private final List<Item> items;", "    int lineIndex = 1;", "}"]
+        for label in ("ConfirmFlowServiceImpl", "@Autowired", "List<Item> id1"):
+            yield theme+"-edge", MONO, 12, 18, dark, [label]
+
+
 def run(args):
     total = errors = 0
     with tempfile.TemporaryDirectory() as tmp:
         img = Path(tmp)/"fixture.png"
-        for name, font, size, step, dark, labels in CASES:
+        for name, font, size, step, dark, labels in (code_cases() if args.code else CASES):
             draw(img, font, size, step, dark, labels)
+            if name.endswith("-edge"):
+                subprocess.run(["magick", str(img), "-trim", "+repage", str(img)], check=True)
             cmd = [args.binary, "-image", str(img)]
             if args.worker:
                 cmd.extend(["-ocr-worker", args.worker])
@@ -84,6 +96,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", default="./bin/kvm-mcp")
     parser.add_argument("--worker")
     parser.add_argument("--lang")
+    parser.add_argument("--code", action="store_true", help="light/dark code and tightly cropped identifiers")
     parser.add_argument("--block", action="store_true")
     parser.add_argument("--max-cer", type=float, help="fail above this error fraction, e.g. 0.05")
     parser.add_argument("-v", "--verbose", action="store_true")

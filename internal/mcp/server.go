@@ -18,6 +18,7 @@ import (
 type Options struct {
 	CallDetails bool // retain bounded local previews for the dashboard only
 	DesktopKeys bool
+	IDEKeys     bool
 	Images      bool
 	Input       *kvm.Session
 	MoveOnly    bool
@@ -70,6 +71,7 @@ func (g *Gateway) Run(ctx context.Context, t sdk.Transport) error {
 }
 
 type Status struct {
+	IDEKeys     bool          `json:"ide_keys,omitempty"`
 	DesktopKeys bool          `json:"desktop_keys,omitempty"`
 	Video       vision.Status `json:"video"`
 	Screenshots bool          `json:"screenshots"`
@@ -83,6 +85,7 @@ func (g *Gateway) status() Status {
 	if d := g.options.Input; d != nil {
 		s.Input = "control"
 		s.DesktopKeys = g.options.DesktopKeys && !g.options.MoveOnly
+		s.IDEKeys = g.options.IDEKeys && !g.options.MoveOnly
 		if g.options.MoveOnly {
 			s.Input = "move"
 		}
@@ -102,9 +105,11 @@ type find struct {
 	ROI   []int  `json:"roi,omitempty" jsonschema:"Optional [left,top,right,bottom] in capture pixels"`
 }
 type wait struct {
-	FrameID string `json:"frame_id,omitempty" jsonschema:"Latest observation ID. Omit to start now."`
-	Timeout int    `json:"timeout_ms,omitempty" jsonschema:"1 to 15000 milliseconds. Defaults to 2000."`
-	ROI     []int  `json:"roi,omitempty" jsonschema:"Optional [left,top,right,bottom] in capture pixels"`
+	Stable   int     `json:"stable_ms,omitempty" jsonschema:"After a change wait for this many quiet milliseconds. Must be below timeout_ms. Zero returns on the first change."`
+	MinRatio float64 `json:"min_ratio,omitempty" jsonschema:"Minimum fraction of ROI pixels changed to trigger or restart the wait. 0 to 1. Default any change."`
+	FrameID  string  `json:"frame_id,omitempty" jsonschema:"Latest observation ID. Omit to start now."`
+	Timeout  int     `json:"timeout_ms,omitempty" jsonschema:"1 to 15000 milliseconds. Defaults to 2000."`
+	ROI      []int   `json:"roi,omitempty" jsonschema:"Optional [left,top,right,bottom] in capture pixels"`
 }
 type shot struct {
 	ID  string     `json:"frame_id"`
@@ -137,12 +142,15 @@ func New(v *vision.Engine, options Options) *Gateway {
 		}
 		return vision.Find(o, a.Query)
 	})
-	tool(g, "kvm_wait_change", "Wait for a luma change. Timeout is a normal result.", true, func(ctx context.Context, a wait) (vision.Change, error) {
+	tool(g, "kvm_wait_change", "Wait for a luma change. For delayed editor redraws use the pre-action observation frame_id, editor roi, stable_ms and min_ratio. Re-read after settling. Timeout is a normal result.", true, func(ctx context.Context, a wait) (vision.Change, error) {
 		if a.Timeout == 0 {
 			a.Timeout = 2000
 		}
 		if a.Timeout < 1 || a.Timeout > 15000 {
 			return vision.Change{}, errors.New("timeout out of range")
+		}
+		if a.Stable < 0 || a.Stable >= a.Timeout {
+			return vision.Change{}, errors.New("stable_ms must be nonnegative and below timeout_ms")
 		}
 		var s vision.Sample
 		var e error
@@ -154,7 +162,11 @@ func New(v *vision.Engine, options Options) *Gateway {
 		if e != nil {
 			return vision.Change{}, e
 		}
-		return v.Wait(ctx, s, a.ROI, time.Duration(a.Timeout)*time.Millisecond)
+		return v.WaitChange(ctx, s, vision.ChangeCondition{
+			ROI: a.ROI, MinRatio: a.MinRatio,
+			Timeout: time.Duration(a.Timeout) * time.Millisecond,
+			Stable:  time.Duration(a.Stable) * time.Millisecond,
+		})
 	})
 	if options.Images {
 		sdk.AddTool(g.server, &sdk.Tool{Name: "kvm_screenshot", Description: "Get an explicit PNG. Prefer a small ROI. Omit roi for the full active area.", Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *sdk.CallToolRequest, a area) (*sdk.CallToolResult, shot, error) {

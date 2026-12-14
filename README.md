@@ -4,7 +4,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 **默认打开服务总览。** 在控制台启动或停止本地 MCP，查看客户端、工具调用、采集帧率、串口和远程 KVM 状态。「近程桌面」打开视频与键鼠控制页，调试时可用 `-desktop` 直达。网络 KVM 仍在规划中。
 
-**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。默认使用本地 Tesseract。可选[独立 PP-OCRv5 进程和 OpenVINO CPU、GPU、NPU 加速](VISION.md)。后续继续验证视觉识别、人工接管与长时间稳定性。
+**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。GUI 服务在本机已有模型时优先使用 [PP-OCRv5 和 OpenVINO](VISION.md)，独立 MCP 默认使用 Tesseract。后续继续验证视觉识别、人工接管与长时间稳定性。
 
 [增量查询和条件等待](MCP.md#增量读取与等待) · [离线推理实测](VISION.md) · [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 
@@ -58,7 +58,9 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 对于代码、日志等连续文字，可勾选「密集文本」后点击「重新识别」。点击「更新画面」重新取帧并清空选区。画面只保存在内存中，返回总览即关闭。本地识别和 MCP 各自管理观察缓存和编号。选区操作不会向目标机发送键鼠输入。
 
-按[本地识别指南](VISION.md)安装模型和依赖后，直接运行 `./bin/kvm-hub` 即可在区域 OCR 中使用 PP-OCRv5。结果栏底部显示实际后端。默认在 CPU 上按需识别，使用 NPU 可运行 `KVM_OCR_DEVICE=NPU ./bin/kvm-hub`。未安装模型时使用系统 Tesseract。MCP 默认仍用 Tesseract，显式指定 `-ocr-worker ./scripts/ppocr_worker.py` 可让两者共用 PP-OCR。
+按[本地识别指南](VISION.md)安装模型和依赖后，直接运行 `./bin/kvm-hub` 即可在区域 OCR 中使用 PP-OCRv5。结果栏底部显示实际后端。默认在 CPU 上按需识别，使用 NPU 可运行 `KVM_OCR_DEVICE=NPU ./bin/kvm-hub`。未安装模型时使用系统 Tesseract。通过 `-connect` 接入时，MCP 与区域 OCR 共用模型，各自保留独立的观察记录。独立 MCP 可指定 `-ocr-worker ./scripts/ppocr_worker.py`。
+
+在控制台勾选「允许键鼠」后可额外授权「IDE 跳转键」。具体用法和编辑器切换后的等待方式见 [MCP 代码阅读指南](MCP.md#在-ide-中阅读代码)。
 
 「最近调用」中每条记录都可点击「详情」查看参数和返回值，也可复制单栏或清空列表。详见[保留范围与隐私说明](MCP.md#设备授权与接管)。
 

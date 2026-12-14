@@ -44,13 +44,6 @@ func (a *app) closeReader() {
 	}
 }
 
-func (a *app) regionProvider() vision.PerceptionProvider {
-	if a.regionOCR != nil {
-		return a.regionOCR
-	}
-	return a.ocr
-}
-
 func (a *app) freeze() {
 	r := a.reader
 	r.clear()
@@ -60,7 +53,7 @@ func (a *app) freeze() {
 		r.problem = err.Error()
 		return
 	}
-	engine, img, err := vision.New(a.feed, active, a.regionProvider()).Freeze()
+	engine, img, err := vision.New(a.feed, active, a.ocr).Freeze()
 	if err != nil {
 		r.problem = "无法获取画面，请检查视频采集设备。"
 		return
@@ -325,7 +318,7 @@ func (a *app) readerView(c *ui.Context) {
 					label(c, "结果已截断，请缩小选区。").TextColor(red)
 				}
 				readOnlyText(c, &r.text)
-				label(c, a.regionProvider().Name()).TextColor(faint)
+				label(c, a.ocr.Name()).TextColor(faint)
 			})
 		})
 	})

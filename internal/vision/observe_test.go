@@ -109,3 +109,35 @@ func readDarkROI(t *testing.T, v *Engine) bool {
 	}
 	return o.Dark
 }
+
+func TestSettlingIgnoresCaretAndRestartsOnRedraw(t *testing.T) {
+	r := image.Rect(0, 0, 20, 10)
+	origin := time.Now()
+	sample := func(ms int, shade byte, cursor bool) Sample {
+		g := image.NewGray(r)
+		for i := range g.Pix {
+			g.Pix[i] = shade
+		}
+		if cursor {
+			g.Pix[0] = 255
+		}
+		return Sample{Gen: 1, Gray: g, At: origin.Add(time.Duration(ms) * time.Millisecond)}
+	}
+	base := sample(0, 0, false)
+	c := ChangeCondition{Stable: 400 * time.Millisecond, MinRatio: .01}
+	var tracker settling
+	for _, s := range []Sample{
+		sample(100, 0, true), sample(600, 0, true), // only a caret
+		sample(700, 80, false), sample(900, 0, false), // transient highlight
+		sample(1200, 80, false), sample(1500, 160, false), // loading, then code
+		sample(1700, 160, true), sample(1700, 160, true), // same capture must not advance
+	} {
+		if _, ok := tracker.update(base, s, r, c); ok {
+			t.Fatal("premature success", s.At.Sub(origin))
+		}
+	}
+	d, ok := tracker.update(base, sample(1900, 160, true), r, c)
+	if !ok || !d.Stable || !d.Changed || d.Ratio != 1 {
+		t.Fatal(d, ok)
+	}
+}

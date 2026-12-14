@@ -64,6 +64,7 @@ type Change struct {
 	Bounds   Box     `json:"bounds"`
 	Ratio    float64 `json:"ratio"`
 	TimedOut bool    `json:"timed_out,omitempty"`
+	Stable   bool    `json:"stable,omitempty"`
 }
 type Status struct {
 	Online      bool    `json:"online"`
@@ -495,10 +496,50 @@ func (v *Engine) Reference(id string) (Sample, Observation, error) {
 }
 
 func (v *Engine) Wait(ctx context.Context, base Sample, roi []int, timeout time.Duration) (Change, error) {
-	if timeout <= 0 || timeout > 15*time.Second {
+	return v.WaitChange(ctx, base, ChangeCondition{ROI: roi, Timeout: timeout})
+}
+
+type ChangeCondition struct {
+	ROI             []int
+	Timeout, Stable time.Duration
+	MinRatio        float64
+}
+
+// Compare against the original frame for the result, and against a fixed
+// candidate for stability so small successive changes cannot hide a redraw.
+type settling struct {
+	candidate Sample
+}
+
+func (w *settling) update(base, s Sample, r image.Rectangle, c ChangeCondition) (Change, bool) {
+	d := Compare(base, s, r)
+	if !d.Changed || d.Ratio < c.MinRatio {
+		w.candidate = Sample{}
+		return d, false
+	}
+	if c.Stable == 0 {
+		return d, true
+	}
+	if w.candidate.Gray == nil {
+		w.candidate = s
+		return d, false
+	}
+	if delta := Compare(w.candidate, s, r); delta.Changed && delta.Ratio >= c.MinRatio {
+		w.candidate = s
+		return d, false
+	}
+	d.Stable = s.At.Sub(w.candidate.At) >= c.Stable
+	return d, d.Stable
+}
+
+func (v *Engine) WaitChange(ctx context.Context, base Sample, c ChangeCondition) (Change, error) {
+	if c.Timeout <= 0 || c.Timeout > 15*time.Second {
 		return Change{}, errors.New("timeout must be 1..15000 ms")
 	}
-	r, e := region(roi, base.Active)
+	if c.Stable < 0 || c.Stable >= c.Timeout || !(c.MinRatio >= 0 && c.MinRatio <= 1) {
+		return Change{}, errors.New("stable_ms must be nonnegative and below timeout_ms; min_ratio must be in [0,1]")
+	}
+	r, e := region(c.ROI, base.Active)
 	if e != nil {
 		return Change{}, e
 	}
@@ -506,23 +547,23 @@ func (v *Engine) Wait(ctx context.Context, base Sample, roi []int, timeout time.
 		return Change{}, e
 	}
 	defer v.release()
-	timer := time.NewTimer(timeout)
+	timer := time.NewTimer(c.Timeout)
 	defer timer.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
+	var state settling
+	prev := record{sample: base}
 	for {
-		s, _, e := v.read(false, nil)
+		s, _, e := v.read(false, &prev)
 		if e != nil {
 			return Change{}, e
 		}
-		if base.Gen != s.Gen {
+		if base.Gen != s.Gen || base.Active != s.Active || base.Gray.Bounds() != s.Gray.Bounds() {
 			return Change{}, errors.New("stream restarted, observe again")
 		}
-		if s.ID != base.ID {
-			d := Compare(base, s, r)
-			if d.Changed {
-				return d, nil
-			}
+		prev.sample = s
+		if d, ok := state.update(base, s, r, c); ok {
+			return d, nil
 		}
 		select {
 		case <-ctx.Done():
