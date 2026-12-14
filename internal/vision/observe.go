@@ -247,6 +247,23 @@ func (v *Engine) Snapshot() (Sample, error) {
 	return v.snapshot(nil)
 }
 
+// Freeze returns a detached preview and a private observation history for
+// that exact frame. The caller must treat the returned image as immutable.
+func (v *Engine) Freeze() (*Engine, image.Image, error) {
+	if err := v.acquire(); err != nil {
+		return nil, nil, err
+	}
+	defer v.release()
+	s, img, err := v.read(true, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	frozen := New(nil, s.Active, v.provider)
+	frozen.still = img
+	frozen.immutableStill = true
+	return frozen, img, nil
+}
+
 func (v *Engine) snapshot(previous *record) (Sample, error) {
 	if err := v.acquire(); err != nil {
 		return Sample{}, err

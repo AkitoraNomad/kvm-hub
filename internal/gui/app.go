@@ -191,6 +191,7 @@ func (a *app) connect() {
 }
 
 func (a *app) shutdown() {
+	a.closeReader()
 	a.disconnect()
 	a.stopVideo()
 	a.native.Close()

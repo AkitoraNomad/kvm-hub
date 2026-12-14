@@ -19,6 +19,8 @@ type Launch struct {
 	Provider             vision.PerceptionProvider
 }
 type dashboard struct {
+	detail         *mcp.Event
+	reader         *regionReader
 	controlEnabled bool
 	past           mcp.Metrics
 	home, images   bool
@@ -35,7 +37,7 @@ func (a *app) startService() {
 	}
 	active, _ := a.cfg.Active()
 	engine := vision.New(a.feed, active, a.ocr)
-	opts := mcp.Options{Images: a.images}
+	opts := mcp.Options{Images: a.images, CallDetails: true}
 	if a.controlEnabled {
 		if a.input.session == nil || !a.state().Ready || !engine.Status().Online {
 			a.notice = "授权控制需要已连接的视频和 USB 键鼠桥"
@@ -139,6 +141,14 @@ func (a *app) message(c *ui.Context) {
 	}
 }
 func (a *app) overview(c *ui.Context) {
+	if a.detail != nil {
+		a.callView(c)
+		return
+	}
+	if a.reader != nil {
+		a.readerView(c)
+		return
+	}
 	live := a.listener != nil
 	m := a.past
 	if a.gateway != nil {
@@ -155,6 +165,10 @@ func (a *app) overview(c *ui.Context) {
 			label(c, "/").TextColor(faint)
 			ui.Text(c, "控制台").FontSize(15).TextColor(ink)
 			ui.Spacer(c)
+			if ui.Button(c, "区域 OCR").Clicked() {
+				a.reader = &regionReader{}
+				a.freeze()
+			}
 			if ui.Button(c, "设备与显示").Disabled(a.opening != nil).Clicked() {
 				if a.panel {
 					a.panel = false
@@ -307,7 +321,17 @@ func (a *app) plot(p *ui.Painter, r ui.Rect) {
 }
 func (a *app) activity(c *ui.Context, m mcp.Metrics) {
 	ui.Column(c).FillWidth().Background(card).Border(1, border).Radius(16).Padding(20, 22).Gap(14).Children(func() {
-		row(c).Children(func() { heading(c, "最近调用"); ui.Spacer(c); label(c, "仅保留本次服务最近 6 条记录") })
+		row(c).Children(func() {
+			heading(c, "最近调用")
+			ui.Spacer(c)
+			label(c, "仅在内存保留最近 6 条")
+			if len(m.Recent) > 0 && ui.Button(c, "清空记录").Clicked() {
+				if a.gateway != nil {
+					a.gateway.ClearRecent()
+				}
+				a.past.Recent = nil
+			}
+		})
 		rule(c)
 		if len(m.Recent) == 0 {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24).Gap(7).Children(func() {
@@ -326,7 +350,56 @@ func (a *app) activity(c *ui.Context, m mcp.Metrics) {
 				} else {
 					badge(c, "失败", false)
 				}
+				if ui.Button(c.Key(e.Time), "详情").Clicked() {
+					a.detail = &e
+				}
 			})
 		}
+	})
+}
+
+func readOnlyText(c *ui.Context, s *string) ui.Element {
+	return ui.TextArea(c, s).ReadOnly(true).Grow(1).FillWidth().FontSize(14).TextColor(ink).Background(base).Radius(9).Padding(12)
+}
+
+func (a *app) callView(c *ui.Context) {
+	e := a.detail
+	ui.Column(c).Fill().Background(base).Children(func() {
+		bar(c).Children(func() {
+			if ui.Button(c, "返回总览").Clicked() {
+				a.detail = nil
+			}
+			heading(c, "调用详情")
+			label(c, e.Tool).TextColor(blue).FontSize(15)
+			ui.Spacer(c)
+			label(c, e.Time.Format("15:04:05.000"))
+			label(c, fmt.Sprintf("%d ms", e.Millis))
+			if e.OK {
+				badge(c, "成功", true)
+			} else {
+				badge(c, "失败", false)
+			}
+		})
+		ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Stretch).Padding(20).Gap(16).Children(func() {
+			section := func(title, copyLabel string, value *string, weight float32) {
+				tile(c).Grow(weight).Padding(16).Gap(12).Children(func() {
+					row(c).Children(func() {
+						heading(c, title)
+						ui.Spacer(c)
+						if ui.Button(c, copyLabel).Clicked() {
+							mygo.Clipboard.WriteText(*value)
+						}
+					})
+					readOnlyText(c, value)
+				})
+			}
+			section("调用参数", "复制参数", &e.Arguments, 1)
+			if e.OK {
+				section("返回值", "复制返回值", &e.Result, 1.55)
+			} else {
+				section("错误信息", "复制错误", &e.Result, 1.55)
+			}
+		})
+		label(c, "输入正文已隐藏，截图仅显示元数据。识别结果可能包含敏感内容。").Padding(0, 20, 16)
 	})
 }
