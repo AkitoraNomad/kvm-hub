@@ -23,6 +23,7 @@ import (
 type desktop struct {
 	mu    sync.Mutex
 	state byte
+	caret byte
 	cmds  []string
 	down  bool
 }
@@ -65,6 +66,7 @@ func (d *desktop) Next(ctx context.Context) (*capture.Frame, error) {
 		data[j] = d.state
 		data[j+1] = 128
 	}
+	data[len(data)-2] ^= d.caret
 	return capture.NewFrame(capture.Format{Pixel: "YUYV", Width: 64, Height: 32, Stride: 128}, data, nil), nil
 }
 func (*desktop) Close()                {}
@@ -290,6 +292,41 @@ func TestScreenWaitAndDelta(t *testing.T) {
 	}
 	if _, _, err := engine.Claim(m.FrameID); err == nil {
 		t.Fatal("accepted superseded frame")
+	}
+}
+
+// Reading a static header must not mask a redraw elsewhere in the editor.
+func TestIDEKeyChecksOutsideOCRRegion(t *testing.T) {
+	d := &desktop{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
+	go feed.Run(ctx, capture.Config{}, true, func() {})
+	v := vision.New(feed, image.Rectangle{}, d)
+	session := kvm.NewSession(d)
+	defer session.Close()
+	until(t, func() bool { return session.State().Ready && v.Status().Online })
+	g := New(v, Options{Input: session, IDEKeys: true})
+	o, err := v.Observe(ctx, []int{0, 0, 64, 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One changed pixel at (63,31) is well under the global 2% threshold.
+	d.mu.Lock()
+	d.caret = 255
+	d.mu.Unlock()
+	until(t, func() bool {
+		s, err := v.Snapshot()
+		return err == nil && s.Gray.GrayAt(63, 31).Y == 255
+	})
+	_, err = g.act(ctx, "key", target{FrameID: o.ID}, nil, []string{"KEY CTRL B"})
+	if err == nil || !strings.Contains(err.Error(), "target or screen changed") {
+		t.Fatal("expected rejection after redraw", err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if slices.Contains(d.cmds, "KEY CTRL B") {
+		t.Fatal("unexpected key after redraw")
 	}
 }
 
