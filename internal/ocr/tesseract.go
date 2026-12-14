@@ -1,6 +1,5 @@
-// Package vision turns captured pixels into frame-relative observations.
-// It has no dependency on the window system, MCP transport, or input devices.
-package vision
+// Package ocr implements interchangeable local providers for vision.
+package ocr
 
 import (
 	"bufio"
@@ -18,22 +17,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/image/draw"
+	"kvm-hub/internal/vision"
 )
-
-type Element struct {
-	ID         string     `json:"element_id"`
-	Kind       string     `json:"kind"`
-	Text       string     `json:"text"`
-	Bounds     Box        `json:"bounds"`
-	Center     [2]int     `json:"center"`
-	Normalized [2]float64 `json:"normalized"`
-	Confidence float64    `json:"confidence"`
-}
-
-type PerceptionProvider interface {
-	Name() string
-	Recognize(context.Context, *image.Gray, image.Rectangle) ([]Element, error)
-}
 
 type Tesseract struct{ Language string }
 
@@ -62,13 +47,13 @@ func (t Tesseract) Name() string {
 	}
 	return "tesseract/" + t.Language
 }
-func (t Tesseract) Recognize(ctx context.Context, gray *image.Gray, r image.Rectangle) ([]Element, error) {
+func (t Tesseract) Recognize(ctx context.Context, gray *image.Gray, r image.Rectangle) ([]vision.Element, error) {
 	return t.recognize(ctx, gray, r, "11")
 }
-func (t Tesseract) RecognizeBlock(ctx context.Context, gray *image.Gray, r image.Rectangle) ([]Element, error) {
+func (t Tesseract) RecognizeBlock(ctx context.Context, gray *image.Gray, r image.Rectangle) ([]vision.Element, error) {
 	return t.recognize(ctx, gray, r, "6")
 }
-func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rectangle, psm string) ([]Element, error) {
+func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rectangle, psm string) ([]vision.Element, error) {
 	if t.Language == "" {
 		return nil, errors.New("OCR unavailable: install Tesseract and chi_sim or eng data")
 	}
@@ -117,8 +102,8 @@ func (t Tesseract) recognize(ctx context.Context, gray *image.Gray, r image.Rect
 
 // Group TSV words by block, paragraph and line. Elements are OCR text
 // regions, never assertions about which OS widgets are actionable.
-func lines(data []byte, r image.Rectangle, scale int) []Element {
-	var out []Element
+func lines(data []byte, r image.Rectangle, scale int) []vision.Element {
+	var out []vision.Element
 	var key string
 	var bounds image.Rectangle
 	var text strings.Builder
@@ -130,7 +115,7 @@ func lines(data []byte, r image.Rectangle, scale int) []Element {
 		}
 		b := image.Rect(bounds.Min.X/scale, bounds.Min.Y/scale, (bounds.Max.X+scale-1)/scale, (bounds.Max.Y+scale-1)/scale).Add(r.Min).Intersect(r)
 		if !b.Empty() {
-			out = append(out, Element{Kind: "text", Text: text.String(), Bounds: box(b), Confidence: conf / (100 * float64(count))})
+			out = append(out, vision.Element{Kind: "text", Text: text.String(), Bounds: vision.Box{b.Min.X, b.Min.Y, b.Max.X, b.Max.Y}, Confidence: conf / (100 * float64(count))})
 		}
 		text.Reset()
 		count = 0

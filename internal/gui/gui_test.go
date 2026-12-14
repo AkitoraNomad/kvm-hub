@@ -16,6 +16,7 @@ import (
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/wayland"
 )
@@ -298,7 +299,7 @@ func TestShortcutLock(t *testing.T) {
 func TestDashboard(t *testing.T) {
 	a := app{theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Defaults()}
 	a.home = true
-	a.ocr.Language = "chi_sim"
+	a.ocr = ocr.Tesseract{Language: "chi_sim"}
 	tt := ui.NewTester(a.view, 1100, 720)
 	if os.Getenv("KVM_TEST_UI") != "" {
 		f, e := os.CreateTemp("", "kvm-overview-*.png")

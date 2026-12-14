@@ -446,7 +446,7 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration, lau
 	a.display.Store(!a.home)
 	a.images = launch.Images
 	if !a.timed {
-		a.initOCR(launch.Language)
+		a.ocr = launch.Provider
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup

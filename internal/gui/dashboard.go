@@ -16,20 +16,19 @@ import (
 // Launch options are session-scoped. Granting access never changes persisted settings.
 type Launch struct {
 	Desktop, MCP, Images bool
-	Language             string
+	Provider             vision.PerceptionProvider
 }
 type dashboard struct {
 	controlEnabled bool
 	past           mcp.Metrics
 	home, images   bool
-	ocr            vision.Tesseract
+	ocr            vision.PerceptionProvider
 	gateway        *mcp.Gateway
 	listener       *mcp.Listener
 	previous       uint64
 	history        []float32
 }
 
-func (a *app) initOCR(language string) { a.ocr = vision.Detect(language) }
 func (a *app) startService() {
 	if a.listener != nil {
 		return

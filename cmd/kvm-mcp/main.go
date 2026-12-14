@@ -16,6 +16,7 @@ import (
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/mcp"
+	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/vision"
 )
@@ -32,7 +33,7 @@ func run(ctx context.Context) error {
 	cfg.Flags(flag.CommandLine)
 	relay := flag.Bool("connect", false, "use the running local KVM Hub service; no direct hardware access")
 	offline := flag.String("image", "", "offline PNG or JPEG fixture")
-	language := flag.String("ocr", "auto", "Tesseract language, e.g. chi_sim+eng")
+	provider := ocr.Flags(flag.CommandLine)
 	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle serial device)")
 	images := flag.Bool("allow-images", false, "enable explicit screenshot requests")
 	desktop := flag.Bool("desktop-keys", false, "allow launcher, IDE shortcuts and Enter (can execute commands, requires -input control)")
@@ -56,21 +57,22 @@ func run(ctx context.Context) error {
 	if *input != "off" && (*input != "move" && *input != "control" || *offline != "" || cfg.Port == "" || cfg.Port == "off") {
 		return fmt.Errorf("input requires move or control, live capture and a serial port")
 	}
-	ocr := vision.Detect(*language)
+	backend, closeProvider := provider.Open()
+	defer closeProvider()
 	var v *vision.Engine
 	if *offline != "" {
 		if cfg.Area != "" {
 			return fmt.Errorf("offline mode uses the full image; use roi for a subregion")
 		}
 		var e error
-		v, e = vision.OpenImage(*offline, ocr)
+		v, e = vision.OpenImage(*offline, backend)
 		if e != nil {
 			return e
 		}
 	} else {
 		feed := &capture.Feed{}
 		active, _ := cfg.Active()
-		v = vision.New(feed, active, ocr)
+		v = vision.New(feed, active, backend)
 		stream, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		defer func() { cancel(); <-done }()

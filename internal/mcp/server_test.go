@@ -9,6 +9,7 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/vision"
 )
 
@@ -23,7 +24,7 @@ func fixture(t *testing.T) *vision.Engine {
 	if e != nil {
 		t.Fatal(e)
 	}
-	v, e := vision.OpenImage(p, vision.Tesseract{})
+	v, e := vision.OpenImage(p, ocr.Tesseract{})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"kvm-hub/internal/gui"
+	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
 )
 
@@ -31,7 +32,7 @@ func main() {
 	flag.BoolVar(&launch.Desktop, "desktop", false, "open local desktop directly")
 	flag.BoolVar(&launch.MCP, "mcp", false, "start the local read-only MCP service")
 	flag.BoolVar(&launch.Images, "allow-images", false, "allow explicit MCP screenshots")
-	flag.StringVar(&launch.Language, "ocr", "auto", "Tesseract OCR language")
+	provider := ocr.Flags(flag.CommandLine)
 	bench := flag.Duration("bench", 0, "measure preview after 3s warmup and quit, e.g. 30s")
 	flag.Parse()
 	if err := cfg.Validate(); err != nil {
@@ -42,6 +43,10 @@ func main() {
 	}
 	if *bench > 0 {
 		cfg.Port = "off"
+	} else {
+		backend, closeProvider := provider.Open()
+		defer closeProvider()
+		launch.Provider = backend
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
