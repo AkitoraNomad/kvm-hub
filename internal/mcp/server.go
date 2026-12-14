@@ -131,6 +131,7 @@ func New(v *vision.Engine, options Options) *Gateway {
 	tool(g, "kvm_status", "Get video readiness, OCR and granted capabilities.", true, func(context.Context, empty) (Status, error) { return g.status(), nil })
 	g.addRead()
 	g.addScreen()
+	g.addCode()
 	tool(g, "kvm_observe", "Read structured OCR lines, confidence, coordinates and changes. No screenshot.", true, func(ctx context.Context, a area) (vision.Observation, error) { return v.Observe(ctx, a.ROI) })
 	tool(g, "kvm_find_elements", "Locate OCR lines by case-insensitive substring, optionally within a region.", true, func(ctx context.Context, a find) (vision.Observation, error) {
 		if len(a.Query) == 0 || len(a.Query) > 512 {

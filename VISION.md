@@ -75,6 +75,28 @@ KVM_OCR_DEVICE=NPU python3 scripts/bench_region.py --worker ./scripts/ppocr_work
 
 Tesseract 按选区亮度中位数生成 10 像素边距，返回坐标时去掉边距。PP-OCR 密集分行保留只有一列前景像素的笔画。NPU 上普通、密集模式均为 2 处错误，两次均将 `@Override` 的大写 O 读成小写。没有对代码做猜测性替换。测试只覆盖合成输入，不能预测具体 IDE 字体、采集噪声或实际主题的识别率。
 
+### 低对比度注解与代码摘要
+
+```bash
+python3 scripts/bench_region.py --contrast --block --worker ./scripts/ppocr_worker.py --max-cer 0.05
+python3 scripts/bench_code.py
+# 可选的 token 统计需要 tiktoken，首次加载 o200k_base 时需要下载分词表
+KVM_OCR_DEVICE=NPU python3 scripts/bench_code.py --tokens
+```
+
+低对比度样例在深浅两种背景上混排正常亮度的类声明、较淡的注解和含 `m/n` 的标识符，每种背景各测 10、12、14 号字。原分行阈值由深色或亮色主行主导，CPU 旧版漏掉全部淡色行，错误 648/804。现在背景均匀时限制每行的分割阈值，再拉伸低对比度行的亮度范围。CPU 和 NPU 分别测得 2/804 个字符错误，保留全部 24 个 `@` 前缀。注解完整匹配 22/24，标识符完整匹配 30/30。两处错误都是 10 号字的 `@Service` 被读成 `@service`。未按词典修改代码拼写。
+
+另一组测试通过离线 stdio MCP 读取相同的 23 行合成 Java 代码。以下是 NPU 单次调用的 `structuredContent`，按紧凑 JSON、UTF-8 和 `o200k_base` 统计，不计工具定义、协议封装和其他客户端开销。随机观察编号会影响分词。
+
+| 工具及范围 | 字节 | token |
+| --- | ---: | ---: |
+| `kvm_read` 密集模式 | 528 | 162 |
+| `kvm_code` 全部声明 | 275 | 72 |
+| `kvm_code` 仅方法 | 135 | 42 |
+| `kvm_code` 导入与字段 | 142 | 43 |
+
+样例提取了 1 个类、2 个方法、2 个导入和 1 个字段。字段类型 `BookStore` 被识别为 `Bookstore`，计数正确仍可能有拼写错误。上述结果只覆盖合成图。跳转验证使用模拟采集流，未在生产机上重复操作。
+
 ## 2026-12-14 离线结果（原固定宽度版本）
 
 控制机为 Core Ultra X7 358H、Arc B390、Intel AI Boost。OpenVINO 2026.5.0，OpenCV 5.1.0。使用独立 stdio MCP 和同一张合成深色背景图，24 号字，整幅 1920×1080 有 12 个中英文标签，局部 600×270 有 4 个。单位均为毫秒。

@@ -37,12 +37,12 @@ class Client:
                 raise RuntimeError(msg["error"])
             return msg["result"]
 
-    def tool(self, name, ok=True, **args):
-        result = self.call("tools/call", {"name": name, "arguments": args})
+    def tool(self, tool_name, ok=True, **args):
+        result = self.call("tools/call", {"name": tool_name, "arguments": args})
         if bool(result.get("isError")) == ok:
             if ok:
-                raise RuntimeError(name, result["content"][0].get("text", "tool error"))
-            raise AssertionError("unexpected success: " + name)
+                raise RuntimeError(tool_name, result["content"][0].get("text", "tool error"))
+            raise AssertionError("unexpected success: " + tool_name)
         return result
 
     def close(self):
@@ -54,7 +54,7 @@ def smoke(client):
     tools = {t["name"] for t in client.call("tools/list", {})["tools"]}
     print("tools", sorted(tools), flush=True)
     assert {"kvm_status", "kvm_observe", "kvm_read", "kvm_find_elements", "kvm_wait_change",
-            "kvm_screen", "kvm_changes", "kvm_wait_for"} <= tools
+            "kvm_screen", "kvm_changes", "kvm_wait_for", "kvm_code", "kvm_wait_symbol"} <= tools
     resources = {r["uri"] for r in client.call("resources/list", {})["resources"]}
     assert resources == {"kvm://status", "kvm://observation/latest"}
     status = client.tool("kvm_status")["structuredContent"]

@@ -60,7 +60,7 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 按[本地识别指南](VISION.md)安装模型和依赖后，直接运行 `./bin/kvm-hub` 即可在区域 OCR 中使用 PP-OCRv5。结果栏底部显示实际后端。默认在 CPU 上按需识别，使用 NPU 可运行 `KVM_OCR_DEVICE=NPU ./bin/kvm-hub`。未安装模型时使用系统 Tesseract。通过 `-connect` 接入时，MCP 与区域 OCR 共用模型，各自保留独立的观察记录。独立 MCP 可指定 `-ocr-worker ./scripts/ppocr_worker.py`。
 
-在控制台勾选「允许键鼠」后可额外授权「IDE 跳转键」。具体用法和编辑器切换后的等待方式见 [MCP 代码阅读指南](MCP.md#在-ide-中阅读代码)。
+在控制台勾选「允许键鼠」后可额外授权「IDE 跳转键」。使用 [`kvm_code` 和 `kvm_wait_symbol`](MCP.md#java-声明和跳转验证) 可只读提取可见 Java 类型、方法签名、导入和字段，或核对跳转后新出现的声明。这两个读取工具无需开启键鼠或截图权限。
 
 「最近调用」中每条记录都可点击「详情」查看参数和返回值，也可复制单栏或清空列表。详见[保留范围与隐私说明](MCP.md#设备授权与接管)。
 
@@ -113,6 +113,7 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 | [wayland](internal/wayland/) | Linux 桌面原生扩展，处理快捷键抑制和 EGL 视频子表面 |
 | [vision](internal/vision/) | 感知接口、坐标映射、区域变化、版本缓存和观察时效 |
 | [ocr](internal/ocr/) | Tesseract 与通用本地识别进程适配器 |
+| [codeview](internal/codeview/) | 从 OCR 文字行提取 Java 声明，与模型和 MCP 传输解耦 |
 | [mcp](internal/mcp/) | 工具、资源、私有套接字、输入授权和动作证据 |
 | [settings](internal/settings/) | 配置校验与保存 |
 | [cmd](cmd/) | 桌面和 CLI 入口。CLI 不依赖 MyGo |

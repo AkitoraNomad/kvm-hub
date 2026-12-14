@@ -162,10 +162,11 @@ func (v *Engine) Changes(ctx context.Context, roi []int, mode, since string) (De
 }
 
 type Match struct {
-	FrameID  string
-	Revision string
-	Element  Element
-	TimedOut bool
+	FrameID        string
+	Revision       string
+	Element        Element
+	TimedOut       bool
+	AlreadyVisible bool
 }
 
 type TextCondition struct {
@@ -191,12 +192,77 @@ func (v *Engine) WaitFor(parent context.Context, c TextCondition) (Match, error)
 	if q == "" || len(c.Query) > 512 || timeout <= 0 || timeout > 60*time.Second {
 		return Match{}, errors.New("expected query of 1..512 bytes and timeout of 1..60000 ms")
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	return v.WaitElement(parent, ElementCondition{ROI: c.ROI, Timeout: timeout, Matches: func(line string) bool {
+		return strings.Contains(c.normalize(line), q)
+	}})
+}
+
+type ElementCondition struct {
+	ROI          []int
+	Mode         string
+	Timeout      time.Duration
+	AfterFrameID string
+	Matches      func(string) bool
+}
+
+// Inspect the original capture, even when the pre-action observation was a
+// narrow click target. Never publish that old image as a fresh observation.
+func (v *Engine) baseline(ctx context.Context, c ElementCondition) (Sample, []Element, error) {
+	s, o, err := v.Reference(c.AfterFrameID)
+	if err != nil {
+		return Sample{}, nil, err
+	}
+	r, err := region(c.ROI, s.Active)
+	if err != nil {
+		return Sample{}, nil, err
+	}
+	if o.ROI.Rect() == r && o.Mode == c.Mode && !o.Truncated {
+		return s, o.Elements, nil
+	}
+	select {
+	case v.ocr <- struct{}{}:
+		defer func() { <-v.ocr }()
+	default:
+		return Sample{}, nil, errors.New("OCR busy")
+	}
+	items, _, err := v.recognize(ctx, s.Gray, r, c.Mode, nil)
+	if len(items) > 256 {
+		return Sample{}, nil, errors.New("baseline truncated, narrow the ROI")
+	}
+	return s, items, err
+}
+
+// WaitElement polls only new capture versions. When a baseline is supplied,
+// report an existing match separately and require changed pixels at the match.
+func (v *Engine) WaitElement(parent context.Context, c ElementCondition) (Match, error) {
+	if c.Matches == nil || c.Timeout <= 0 || c.Timeout > 60*time.Second || (c.Mode != "" && c.Mode != "block") {
+		return Match{}, errors.New("invalid element condition")
+	}
+	ctx, cancel := context.WithTimeout(parent, c.Timeout)
 	defer cancel()
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
 	var previous uint64
 	var gen uint64
+	var base Sample
+	if c.AfterFrameID != "" {
+		s, items, err := v.baseline(ctx, c)
+		if parent.Err() != nil {
+			return Match{}, parent.Err()
+		}
+		if ctx.Err() != nil {
+			return Match{TimedOut: true}, nil
+		}
+		if err != nil {
+			return Match{}, err
+		}
+		for _, el := range items {
+			if c.Matches(el.Text) {
+				return Match{AlreadyVisible: true}, nil
+			}
+		}
+		base, gen, previous = s, s.Gen, s.sourceVersion
+	}
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		if parent.Err() != nil {
 			return Match{}, parent.Err()
@@ -217,7 +283,7 @@ func (v *Engine) WaitFor(parent context.Context, c TextCondition) (Match, error)
 			changed = previous != version
 		}
 		if changed {
-			o, err := v.Observe(ctx, c.ROI)
+			o, err := v.Read(ctx, c.ROI, c.Mode)
 			if parent.Err() != nil {
 				return Match{}, parent.Err()
 			}
@@ -233,7 +299,16 @@ func (v *Engine) WaitFor(parent context.Context, c TextCondition) (Match, error)
 			gen = o.Generation
 			previous = o.sourceVersion
 			for _, el := range o.Elements {
-				if el.Confidence >= .6 && strings.Contains(c.normalize(el.Text), q) {
+				if el.Confidence >= .6 && c.Matches(el.Text) {
+					if base.Gray != nil {
+						now, _, err := v.Reference(o.ID)
+						if err != nil {
+							return Match{}, err
+						}
+						if !Compare(base, now, el.Bounds.Rect()).Changed {
+							continue
+						}
+					}
 					return Match{FrameID: o.ID, Revision: o.Revision, Element: el}, nil
 				}
 			}
