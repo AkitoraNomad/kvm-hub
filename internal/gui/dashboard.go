@@ -64,6 +64,7 @@ func (a *app) startService() {
 }
 func (a *app) stopService() {
 	if a.listener != nil {
+		a.input.confirmTakeover = false
 		a.listener.Close()
 		a.past = a.gateway.Metrics()
 		a.past.Clients = 0
@@ -74,10 +75,6 @@ func (a *app) stopService() {
 	}
 }
 func (a *app) navigate(desktop bool) {
-	if desktop && a.controlEnabled && a.listener != nil {
-		a.stopService()
-		a.notice = "已停止 MCP 控制，近程桌面可接管键鼠"
-	}
 	a.input.release()
 	a.preview.clear()
 	a.preview.viewport.Mode = a.cfg.Fit
@@ -259,7 +256,7 @@ func (a *app) overview(c *ui.Context) {
 									label(c, "跳转键为 Ctrl+B / Ctrl+Alt+B").TextColor(faint)
 								}
 								if live {
-									label(c, "桌面可接管").TextColor(red)
+									label(c, "接管前需确认").TextColor(red)
 								}
 							})
 						}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"image/png"
+	"net"
 	"os"
 	"slices"
 	"sync"
@@ -12,11 +13,13 @@ import (
 
 	"github.com/egoist/mygo/plugins/render"
 	"github.com/egoist/mygo/ui"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/mcp"
 	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/wayland"
@@ -212,14 +215,14 @@ func (synthetic) Next(ctx context.Context) (*capture.Frame, error) {
 func (synthetic) InvalidFrames() uint64 { return 0 }
 func (synthetic) Close()                {}
 
-func TestControlWindow(t *testing.T) {
-	a := app{driver: offlineDevices{}, theme: ui.DarkTheme(), cfg: settings.Base(), feed: &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return synthetic{}, nil }}}
+func syntheticWindow(t *testing.T) (*app, *bridge) {
+	t.Helper()
+	a := &app{driver: offlineDevices{}, theme: ui.DarkTheme(), cfg: settings.Base(), feed: &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return synthetic{}, nil }}}
 	// Keep race-enabled UI tests independent of software shader throughput.
 	a.cfg.Render = "rgba"
 	b := new(bridge)
 	a.input.session = local.NewControl(a.feed, b)
-	defer a.disconnect()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	ready := make(chan struct{}, 1)
 	end := make(chan struct{})
 	go func() {
@@ -231,7 +234,7 @@ func TestControlWindow(t *testing.T) {
 			}
 		})
 	}()
-	defer func() { cancel(); <-end; a.preview.clear() }()
+	t.Cleanup(func() { a.stopService(); a.disconnect(); cancel(); <-end; a.preview.clear() })
 	select {
 	case <-ctx.Done():
 		t.Fatal("no test frame")
@@ -240,6 +243,16 @@ func TestControlWindow(t *testing.T) {
 	for !a.state().Ready && ctx.Err() == nil {
 		time.Sleep(time.Millisecond)
 	}
+	if !a.state().Ready {
+		t.Fatal("test bridge not ready")
+	}
+	return a, b
+}
+
+func TestControlWindow(t *testing.T) {
+	a, b := syntheticWindow(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	tt := ui.NewTester(a.view, 1100, 640)
 	if err := tt.Click("启用键鼠"); err != nil {
 		t.Fatal(err, tt.Texts())
@@ -369,5 +382,118 @@ func TestDashboardKeyPermissions(t *testing.T) {
 	click("允许键鼠")
 	if a.enterKey || a.editKeys || a.ideKeys || a.controlEnabled {
 		t.Fatal("permissions still enabled")
+	}
+}
+
+func TestMCPPreview(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	a, _ := syntheticWindow(t)
+	a.home, a.controlEnabled, a.ideKeys, a.ocr = true, true, true, sampleOCR{}
+	a.startService()
+	service := a.listener
+	if service == nil {
+		t.Fatal(a.notice)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	conn, err := net.Dial("unix", mcp.SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client, err := sdk.NewClient(&sdk.Implementation{Name: "gui-test", Version: "1"}, nil).Connect(ctx, &sdk.IOTransport{Reader: conn, Writer: conn}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	tt := ui.NewTester(a.view, 880, 520)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	check := func() {
+		t.Helper()
+		if a.listener != service || !a.controlEnabled || !a.ideKeys || a.input.lease != 0 {
+			t.Fatal("MCP interrupted", tt.Texts())
+		}
+		res, err := client.CallTool(ctx, &sdk.CallToolParams{Name: "kvm_read", Arguments: map[string]any{"mode": "diff"}})
+		if err != nil || res.IsError {
+			t.Fatal("original MCP connection lost", res, err)
+		}
+	}
+	check()
+	click("近程桌面")
+	if a.home || a.input.confirmTakeover || a.preview.bitmap == nil {
+		t.Fatal("expected uninterrupted preview", tt.Texts())
+	}
+	tt.Press(440, 260)
+	tt.Release(440, 260)
+	check()
+	click("设备与显示")
+	click("取消")
+	click("返回总览")
+	check()
+	click("近程桌面")
+	click("启用键鼠")
+	if !a.input.confirmTakeover {
+		t.Fatal("missing confirmation", tt.Texts())
+	}
+	renderTest(t, tt, "takeover")
+	check()
+	click("继续预览")
+	if a.input.confirmTakeover {
+		t.Fatal("dialog still open")
+	}
+	check()
+	click("启用键鼠")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.input.confirmTakeover {
+		t.Fatal("escape did not cancel")
+	}
+	check()
+
+	// Simulate confirmation while MCP has an outstanding gesture.
+	old, err := a.input.session.Acquire("mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	click("启用键鼠")
+	if a.state().Lease != old {
+		t.Fatal("prompt interrupted action")
+	}
+	click("停止并接管")
+	if a.listener != nil || a.controlEnabled || a.ideKeys || a.input.confirmTakeover {
+		t.Fatal("service not stopped")
+	}
+	for a.input.lease == 0 && ctx.Err() == nil {
+		a.poll()
+		time.Sleep(time.Millisecond)
+	}
+	if a.input.lease == 0 || a.state().Owner != "local" || a.input.session.Heartbeat(old) {
+		t.Fatal("failed to transfer control", a.state(), tt.Texts())
+	}
+	select {
+	case <-service.Done():
+	case <-ctx.Done():
+		t.Fatal("client not disconnected")
+	}
+}
+
+func TestReadOnlyMCPPreview(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	a, _ := syntheticWindow(t)
+	a.ocr = sampleOCR{}
+	a.startService()
+	service := a.listener
+	if service == nil {
+		t.Fatal(a.notice)
+	}
+	tt := ui.NewTester(a.view, 1100, 640)
+	if err := tt.Click("启用键鼠"); err != nil || a.listener != service || a.input.confirmTakeover || a.input.lease == 0 {
+		t.Fatal("read-only service conflicted with local control", err, tt.Texts())
 	}
 }

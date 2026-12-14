@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 
 	"kvm-hub/internal/backend"
@@ -9,13 +11,44 @@ import (
 )
 
 type input struct {
-	session    backend.Control
-	shortcuts  wayland.ShortcutLock
-	lease      kvm.Lease
-	x, y       int
-	positioned bool
-	dx, dy     float32
-	buttons    [3]bool
+	confirmTakeover bool
+	takeoverUntil   time.Time
+	session         backend.Control
+	shortcuts       wayland.ShortcutLock
+	lease           kvm.Lease
+	x, y            int
+	positioned      bool
+	dx, dy          float32
+	buttons         [3]bool
+}
+
+// Closing MCP cancels in-flight work. The session will only grant a new
+// lease once the bridge has acknowledged release of the previous one.
+func (a *app) takeOver() {
+	a.stopService()
+	st := a.state()
+	if st.Owner == "mcp" {
+		a.input.session.ReleaseLease(st.Lease)
+	}
+	a.input.takeoverUntil = time.Now().Add(2 * time.Second)
+	a.acquireLocal()
+}
+
+func (a *app) acquireLocal() {
+	id, err := a.input.session.Acquire("local")
+	if err != nil {
+		if a.input.takeoverUntil.IsZero() {
+			a.notice = err.Error()
+		}
+		return
+	}
+	a.input.takeoverUntil = time.Time{}
+	var lock wayland.ShortcutLock
+	if a.native != nil {
+		lock = a.native
+	}
+	a.input.begin(id, lock)
+	a.notice = ""
 }
 
 func (i *input) begin(id kvm.Lease, lock wayland.ShortcutLock) {

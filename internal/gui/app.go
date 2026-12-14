@@ -255,6 +255,14 @@ func (a *app) poll() {
 		a.stopService()
 		a.notice = "设备连接中断，已停止 MCP 控制"
 	}
+	if !a.input.takeoverUntil.IsZero() {
+		if e != nil || time.Since(s.Last) > 500*time.Millisecond || !a.state().Ready || time.Now().After(a.input.takeoverUntil) {
+			a.input.release()
+			a.notice = "接管未完成，请检查设备后重新启用键鼠"
+		} else {
+			a.acquireLocal()
+		}
+	}
 	if a.input.lockState() == wayland.Inactive {
 		a.input.release()
 		a.notice = "桌面已解除快捷键锁定，已释放控制"
@@ -328,10 +336,6 @@ func (a *app) snapshot() {
 }
 
 func (a *app) edit() {
-	if a.controlEnabled && a.listener != nil {
-		a.stopService()
-		a.notice = "已停止 MCP 控制，修改设置后请重新授权"
-	}
 	a.input.release()
 	a.panel = true
 	a.draft = a.cfg
@@ -406,6 +410,9 @@ func (a *app) apply() {
 	a.panel = false
 	a.cfg = cfg
 	a.notice = "设置已保存"
+	if a.listener != nil && a.controlEnabled {
+		a.notice = "设置已保存，设备重连后请重新授权 MCP 控制"
+	}
 	a.startVideo()
 	a.connect()
 	if reopen {

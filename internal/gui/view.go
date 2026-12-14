@@ -84,17 +84,13 @@ func (a *app) view(c *ui.Context) {
 				if ui.Button(c, "释放控制   F10").Background(ui.Hex("#9e3635")).KeepFocus().Clicked() {
 					a.input.release()
 				}
+			} else if !a.input.takeoverUntil.IsZero() {
+				label(c, "等待键鼠释放…").TextColor(blue)
 			} else if ui.PrimaryButton(c, "启用键鼠").Disabled(a.panel || !st.Ready || !online).Clicked() {
-				id, e := a.input.session.Acquire("local")
-				if e != nil {
-					a.notice = e.Error()
+				if a.listener != nil && a.controlEnabled {
+					a.input.confirmTakeover = true
 				} else {
-					var lock wayland.ShortcutLock
-					if a.native != nil {
-						lock = a.native
-					}
-					a.input.begin(id, lock)
-					a.notice = ""
+					a.acquireLocal()
 				}
 			}
 		})
@@ -159,10 +155,28 @@ func (a *app) view(c *ui.Context) {
 			}
 			ui.Box(c).Size(8, 8).Radius(4).Background(color)
 			label(c, name).TextColor(color)
+			if a.listener != nil {
+				if a.controlEnabled {
+					label(c, "MCP 可控制 · 本地仅预览").TextColor(blue)
+				} else {
+					label(c, "MCP 只读").TextColor(blue)
+				}
+			}
 			ui.Spacer(c)
 			label(c, a.metrics)
 		})
 	})
+	if a.input.confirmTakeover {
+		// Wayland's video subsurface otherwise sits above MyGo dialogs.
+		a.preview.native = nil
+		a.preview.detach()
+		choice := ui.AlertDialogWith(c, &a.input.confirmTakeover, "停止 MCP 服务并接管键鼠？",
+			"接管会取消进行中的操作并断开客户端。继续预览可保持 MCP 服务运行。",
+			ui.AlertButton{Label: "继续预览"}, ui.AlertButton{Label: "停止并接管", Destructive: true})
+		if choice == 1 && a.listener != nil && a.controlEnabled && online && st.Ready {
+			a.takeOver()
+		}
+	}
 }
 
 func (a *app) settings(c *ui.Context) {
@@ -232,6 +246,9 @@ func (a *app) settings(c *ui.Context) {
 		}
 		if ui.Button(c, "取消").Clicked() {
 			a.panel = false
+		}
+		if a.listener != nil && a.controlEnabled {
+			label(c, "重连将停止 MCP 控制").TextColor(red)
 		}
 		if ui.PrimaryButton(c, "应用并重连").Clicked() {
 			a.apply()
