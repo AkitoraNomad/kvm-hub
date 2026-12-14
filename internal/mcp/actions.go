@@ -42,8 +42,9 @@ type drag struct {
 }
 type scroll struct {
 	target
-	Vertical   int `json:"vertical" jsonschema:"-10 to 10 steps, positive is up"`
-	Horizontal int `json:"horizontal,omitempty" jsonschema:"-10 to 10 steps, positive is right"`
+	Vertical   int  `json:"vertical,omitempty" jsonschema:"-10 to 10 steps, positive is up. Defaults to zero."`
+	Horizontal int  `json:"horizontal,omitempty" jsonschema:"-10 to 10 steps, positive is right. Defaults to zero."`
+	ShiftWheel bool `json:"shift_wheel,omitempty" jsonschema:"For horizontal-only requests, explicitly use Shift plus vertical wheel instead of native pan. Application dependent."`
 }
 type textInput struct {
 	FrameID string `json:"frame_id"`
@@ -78,12 +79,12 @@ func (g *Gateway) addActions() {
 		}
 		return g.act(ctx, d.target, backend.Action{Kind: "drag", End: image.Pt(d.End[0], d.End[1])})
 	})
-	tool(g, "kvm_scroll", "Scroll at an observed position.", false, func(ctx context.Context, s scroll) (response, error) {
-		x, y := s.Horizontal, s.Vertical
-		if x < -10 || x > 10 || y < -10 || y > 10 || x == 0 && y == 0 {
-			return response{}, errors.New("expected 1..10 scroll steps on either axis")
+	tool(g, "kvm_scroll", "Scroll at an observed position. Supply at least one nonzero axis. Native pan by default. Re-observe to verify motion; never auto-retry.", false, func(ctx context.Context, s scroll) (response, error) {
+		a := backend.Action{Kind: "scroll", Horizontal: s.Horizontal, Vertical: s.Vertical, ShiftWheel: s.ShiftWheel}
+		if err := a.ValidateScroll(); err != nil {
+			return response{}, err
 		}
-		return g.act(ctx, s.target, backend.Action{Kind: "scroll", Horizontal: x, Vertical: y})
+		return g.act(ctx, s.target, a)
 	})
 	tool(g, "kvm_type_text", "Type printable text via US physical keys at the current focus. Does not submit.", false, func(ctx context.Context, a textInput) (response, error) {
 		if len(a.Text) < 1 || len(a.Text) > 96 || strings.ContainsAny(a.Text, "\r\n\t") {

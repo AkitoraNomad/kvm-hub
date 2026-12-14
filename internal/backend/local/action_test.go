@@ -30,7 +30,7 @@ func (f *fixture) Command(cmd string) (string, error) {
 		return "OK " + (hid.Status{USB: 1}).String(), nil
 	}
 	f.lines = append(f.lines, cmd)
-	if cmd == "DOWN LEFT" && f.onDown != nil {
+	if (cmd == "DOWN LEFT" || cmd == "KEYDOWN SHIFT") && f.onDown != nil {
 		f.onDown()
 	}
 	return "OK", nil
@@ -61,6 +61,8 @@ func TestRejectInvalidActionBeforeLease(t *testing.T) {
 			func(a *backend.Action) { a.CheckedAt = a.CheckedAt.Add(time.Second) },
 			func(a *backend.Action) { a.End.X = 62 },
 			func(a *backend.Action) { a.Kind = "type"; a.Text = "a\n" },
+			func(a *backend.Action) { a.Kind = "scroll"; a.Horizontal = 11 },
+			func(a *backend.Action) { a.Kind = "scroll"; a.Vertical = 1; a.Horizontal = 1; a.ShiftWheel = true },
 		} {
 			b := a
 			change(&b)
@@ -131,6 +133,22 @@ func TestCompleteGesture(t *testing.T) {
 		synctest.Wait()
 		if !slices.Equal(f.lines[16:], []string{"KEY A", "KEY SHIFT B", "RELEASE"}) {
 			t.Fatal(f.lines)
+		}
+	})
+}
+
+func TestShiftWheelInterrupted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, c, a := setup(t)
+		defer c.Close()
+		a.Kind, a.ShiftWheel, a.Horizontal = "scroll", true, -4
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f.onDown = cancel
+		err := c.Perform(ctx, a)
+		synctest.Wait()
+		if err == nil || c.State().Lease != 0 || !slices.Equal(f.lines, []string{"ABS 0 0", "KEYDOWN SHIFT", "RELEASE"}) {
+			t.Fatal(err, c.State(), f.lines)
 		}
 	})
 }

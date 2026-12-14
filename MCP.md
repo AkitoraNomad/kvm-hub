@@ -4,6 +4,8 @@
 
 ## 选择运行方式
 
+本页示例从含 `go.mod` 的仓库根目录执行。若当前在 `cmd/`，先执行 `cd ..`。其他目录与构建产物位置见[构建说明](README.md#build)。
+
 | 场景 | 客户端启动命令 | 在哪里设置权限和模型 |
 | --- | --- | --- |
 | 与控制台共享采集 | `./bin/kvm-mcp -connect` | GUI，启动服务前设置。桥接命令仅能带 `-connect` |
@@ -56,6 +58,8 @@
 | `-ide-keys` | 仅独立模式配合 `-input control` 使用，额外授权 Ctrl+B 和 Ctrl+Alt+B，与 `-desktop-keys` 分开授权 |
 | `-desktop-keys` | 仅独立模式配合 `-input control` 启用。允许回车、应用启动器等快捷键以及纯差分观察后的输入。可执行命令，限可信客户端临时使用 |
 
+更新二进制后需要重启提供 MCP 服务的进程，并让客户端重新连接以刷新工具定义。使用 `-connect` 时，工具由 `kvm-hub` 提供，只更换桥接程序无法更新正在运行的服务。
+
 ### 命令行与键盘输入的边界
 
 当前没有在目标机直接执行 PowerShell、Shell 命令或读取文件的 MCP 工具。`kvm_type_text` 只向当前焦点模拟按键，无法返回进程退出码或标准输出。独立控制模式额外授权 `-desktop-keys` 后可发送 Enter 等按键，若焦点落在终端可能执行命令。GUI 的「IDE 跳转键」只额外开放两组跳转键。不要将输入应答当作命令执行结果。
@@ -93,6 +97,31 @@
 **点击符号后立即跳转**　实测 IDEA 可能在点击后约 200–500 ms 重绘同名符号高亮。确认编辑器焦点和目标符号后，可在按键前用 `kvm_read` 读取当前文件中一小块静态文字（如可见的 `package` 行），缩短从取帧到发键的时间。静态文字本身无法证明焦点位置。
 
 键盘输入和文本输入会复核整个有效画面。即使高亮或光标位于 OCR 选区外，仍可能触发 `target or screen changed, observe again`。此时复核目标并重新观察，使用新的观察编号。`min_ratio` 只影响等待，不会放宽输入校验。
+
+### 阅读 Git Diff 和工具栏提示
+
+`kvm_read(mode="diff")` 只计算亮度变化，不读取 Git 差异文本。读取代码时省略 `mode`，或在已框选单栏正文后使用 `mode:"block"`。
+
+- **纯图标按钮** 在包含图标的区域观察，用 `kvm_move` 悬停。提示框可能超出原先的 ROI，随后用 `kvm_read` 读取图标周边，或用 `kvm_wait_for` 等待已知提示文字。先确认提示内容，再决定是否点击。
+- **左右对照** 每次只框一侧的代码正文，跳过行号、变更标记和分隔条。先用默认模式定位正文，再用 `mode:"block"` 读取单栏。若文字已在视口外被截断，扩大 OCR 选区也无法恢复。可在 IDE 中改用统一差异视图（Unified Diff）或放宽编辑器。
+- **切换文件** 先用动作前的 `frame_id` 对正文调用 `kvm_wait_change`，例如 `min_ratio:0.001`、`stable_ms:800`、`timeout_ms:4000`。稳定后再读代码。
+- **过长的行** 已确认文本编辑器获得焦点时，可用 `kvm_key_combo` 的 `END` 查看行尾、`HOME` 返回行首。每次按键前都要重新观察。焦点在文件列表时，这两个键可能切换选中项。
+
+### 横向滚动
+
+`kvm_scroll` 支持单独传入 `horizontal` 或 `vertical`，省略的轴默认为 0。至少一轴非零，每轴范围为 −10 到 10。正数表示向上或向右。以下两个请求分别展示原生水平滚轮和显式兼容模式。使用实际观察编号和选区内的坐标。
+
+```json
+{"frame_id":"最新观察编号","point":[820,420],"horizontal":8}
+```
+
+```json
+{"frame_id":"重新观察得到的编号","point":[820,420],"horizontal":2,"shift_wheel":true}
+```
+
+默认发送水平滚轮报告。若应用忽略它，先重新观察目标区域，确认没有滚动且焦点正确后，再考虑兼容模式。`shift_wheel:true` 会在同一次动作中按住 Shift、滚动垂直滚轮、松开 Shift，仅支持横向请求。向右映射为向下滚轮。应用可能仍按垂直滚动处理，先用小步数核对。服务不会自动尝试第二种方式。
+
+`screen_changed` 也可能来自光标移动或提示框。请对比正文内容。模拟设备测试已验证命令转换和中断释放，Windows IDEA 对兼容模式的实际响应仍待验证。
 
 ### Java 声明和跳转验证
 
@@ -173,7 +202,7 @@
 | `kvm_screenshot` | `{"roi":[30,40,410,240]}` | 可选的 PNG 图像与区域元数据 |
 | `kvm_move`、`kvm_click`、`kvm_double_click`、`kvm_right_click` | `{"frame_id":"…","element_id":"…"}` | 也可用 `"point":[x,y]` 代替元素编号 |
 | `kvm_drag` | `{"frame_id":"…","point":[25,38],"end":[85,92]}` | 在观察区域内按下左键、移动并松开 |
-| `kvm_scroll` | `{"frame_id":"…","point":[75,90],"vertical":-1}` | 各轴最多 10 步，可选 `horizontal` |
+| `kvm_scroll` | `{"frame_id":"…","point":[75,90],"horizontal":8}` | `vertical`、`horizontal` 至少一轴非零，各轴最多 10 步。可选[横向兼容模式](#横向滚动) |
 | `kvm_type_text` | `{"frame_id":"…","text":"hello"}` | 根据美式物理键盘输入 1 至 96 个可打印 ASCII 字符，不接受回车或制表符 |
 | `kvm_key_combo` | `{"frame_id":"…","keys":"SHIFT TAB"}` | 允许 Tab、Shift+Tab、Esc、Ctrl+A、方向键、Home、End、PageUp、PageDown。启用 IDE 跳转键后增加 Ctrl+B 和 Ctrl+Alt+B。独立模式显式开启 `-desktop-keys` 后增加 Enter、Alt+F2、Alt+F12、Ctrl+Shift+N、Ctrl+Shift+A 和 Ctrl+F |
 | `kvm_release_all` | `{}` | 取消本服务正在执行的动作并请求释放，不能撤销人工租约 |
@@ -190,6 +219,7 @@
 | `target or screen changed …` | 复核流、尺寸、有效区域和目标。目标区域内有超过亮度容差的变化，或整个有效区域变化超过 2%，都会拒绝。等重绘结束后重新观察 |
 | `video unavailable or stale …` | 检查 `kvm_status`。本地取样要求最近一次采集距今小于 750 ms。静态画面仍会刷新时间戳。采集重开后旧观察失效 |
 | `control unavailable or rate limited` | 查看当前控制者和正在执行的动作。人工操作结束后重新取得授权并观察 |
+| `dial unix …/mcp.sock: connect: no such file or directory` | 检查 GUI 是否已启动服务、用户和运行目录是否相同。`-connect` 不会自动打开硬件。服务恢复后重连并重新观察 |
 | `delivery uncertain` 或连接中断 | 停止发送输入，检查设备、当前焦点与屏幕结果。必要时由人工接管。不要自动重发点击、按键或文本 |
 
 `kvm_release_all` 请求取消本服务正在进行的动作。它不撤销人工控制，也不能撤回已送达目标的按键。
@@ -199,7 +229,7 @@
 ## 本地回归
 
 ```bash
-go build -o bin/ ./cmd/kvm-mcp
+CGO_ENABLED=0 go build -o bin/ ./cmd/kvm-mcp
 go test ./internal/backend/... ./internal/vision ./internal/mcp ./internal/kvm ./internal/gui
 go test -race ./...
 python3 scripts/mcp_smoke.py -image fixture.png -allow-images

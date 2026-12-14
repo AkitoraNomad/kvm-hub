@@ -67,7 +67,7 @@
 
 ## 验证边界
 
-以下命令在仓库根目录运行，使用合成帧与模拟串口。完整 MCP 测试需要允许在临时目录创建 Unix 套接字。
+以下命令在[仓库根目录](README.md#build)运行，测试使用合成帧与模拟串口。完整 MCP 测试需要允许在临时目录创建 Unix 套接字。
 
 ```bash
 go test ./internal/backend/... ./internal/capture ./internal/kvm ./internal/vision ./internal/gui ./internal/mcp
@@ -75,4 +75,4 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./internal/backend/local ./cmd/kv
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go list -deps ./internal/backend/local | grep '^kvm-hub/'
 ```
 
-预期项目内依赖限于 `capture`、`hid`、`kvm`、`backend` 和 `backend/local`。交叉构建验证编译可行性，板上 USB 带宽、时延和内存占用仍需实测。
+预期项目内依赖限于 `capture`、`hid`、`kvm`、`backend` 和 `backend/local`。上述多包构建只检查编译。要输出可部署的 ARM64 诊断程序，运行 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/linux-arm64/kvmctl ./cmd/kvmctl`。板上 USB 带宽、时延和内存占用仍需实测。

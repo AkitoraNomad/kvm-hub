@@ -95,5 +95,8 @@ int main(void)
     cmd("KEYUP A","ERR USB");
     service(&b,true,2000);
     assert(!b.state.mods && !b.state.keys[0]);
+    cmd("ABS 100 200","OK");
+    cmd("WHEEL 0 8","OK");
+    assert(logbuf[count-1].dev==POINTER && logbuf[count-1].v==0 && logbuf[count-1].h==8);
     puts("PASS protocol, coordinates, drag, chords, timeout, USB recovery");
 }

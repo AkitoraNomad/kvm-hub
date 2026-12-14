@@ -18,10 +18,10 @@ GUI 定格先生成彩色图，再从这张图计算灰度。实时 MCP 的 YUYV
 
 PP-OCRv5 Mobile 适配器需要 Python 3、NumPy、OpenCV、OpenVINO 及所选设备驱动。Go 构建无需链接这些库。默认设备是 CPU。用 `KVM_OCR_DEVICE=NPU` 或 `GPU` 显式选择设备。模型默认位于仓库的 `.cache/ocr`，可由 `KVM_OCR_MODELS` 指向已校验模型的目录。
 
-以下命令只用合成数据。测量脚本另需 ImageMagick、Noto Sans CJK 和 Tesseract。按本机情况设置 `KVM_BENCH_FONT`。
+在[仓库根目录](README.md#build)运行以下命令。如果当前在 `cmd/`，先执行 `cd ..`。以下命令只用合成数据。测量脚本另需 ImageMagick、Noto Sans CJK 和 Tesseract。按本机情况设置 `KVM_BENCH_FONT`。
 
 ```bash
-go build -o bin/ ./cmd/...
+CGO_ENABLED=0 go build -o bin/ ./cmd/kvm-mcp
 # 仅首次下载需要联网。可省略 --tessdata，跳过双语基线配置
 python3 scripts/fetch_ocr_models.py --tessdata /usr/share/tessdata
 TESSDATA_PREFIX="$PWD/.cache/ocr/tessdata" python3 scripts/bench_vision.py --runs 5

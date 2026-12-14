@@ -47,11 +47,16 @@ func commands(a backend.Action) ([]string, error) {
 	case "right_click":
 		cmds = append(cmds, "CLICK RIGHT")
 	case "scroll":
-		x, y := a.Horizontal, a.Vertical
-		if x < -10 || x > 10 || y < -10 || y > 10 || x == 0 && y == 0 {
-			return nil, errors.New("invalid scroll")
+		if err := a.ValidateScroll(); err != nil {
+			return nil, err
 		}
-		cmds = append(cmds, fmt.Sprintf("WHEEL %d %d", y, x))
+		if a.ShiftWheel {
+			// Positive pan (right) maps to wheel down. Keep all reports in
+			// the same lease so interruption releases Shift as well.
+			cmds = append(cmds, "KEYDOWN SHIFT", fmt.Sprintf("WHEEL %d 0", -a.Horizontal), "KEYUP SHIFT")
+		} else {
+			cmds = append(cmds, fmt.Sprintf("WHEEL %d %d", a.Vertical, a.Horizontal))
+		}
 	case "drag":
 		cmds = append(cmds, "DOWN LEFT")
 		for step := 1; step <= 12; step++ {

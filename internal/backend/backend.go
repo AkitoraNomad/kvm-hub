@@ -4,6 +4,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"image"
 	"time"
 
@@ -51,7 +52,21 @@ type Action struct {
 	Active               image.Rectangle
 	Point, End           image.Point
 	Horizontal, Vertical int
+	ShiftWheel           bool // horizontal motion via Shift and a vertical wheel event
 	Text, Keys           string
+}
+
+// ValidateScroll is shared by the gateway (before consuming a frame ID)
+// and the device owner (before taking an input lease).
+func (a Action) ValidateScroll() error {
+	x, y := a.Horizontal, a.Vertical
+	if x < -10 || x > 10 || y < -10 || y > 10 || x == 0 && y == 0 {
+		return errors.New("expected 1..10 scroll steps on either axis")
+	}
+	if a.ShiftWheel && y != 0 {
+		return errors.New("shift_wheel requires horizontal only")
+	}
+	return nil
 }
 
 // Actions runs an entire gesture under one device-side lease. Cancellation

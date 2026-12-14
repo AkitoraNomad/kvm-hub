@@ -384,3 +384,70 @@ func TestIDEKeyPermission(t *testing.T) {
 		t.Fatal(d.cmds)
 	}
 }
+
+// Exercise SDK schema validation and the local executor together. The fake
+// display ignores wheel input, so an unchanged screen must not cause a retry.
+func TestScrollAxes(t *testing.T) {
+	d := &desktop{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
+	go feed.Run(ctx, capture.Config{}, true, func() {})
+	v := vision.New(feed, image.Rectangle{}, d)
+	session := local.NewControl(feed, d)
+	defer session.Close()
+	until(t, func() bool { return session.State().Ready && v.Status().Online })
+	g := New(v, Options{Input: session})
+	c, s := sdk.NewInMemoryTransports()
+	if _, err := g.server.Connect(ctx, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	client, err := sdk.NewClient(&sdk.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	call := func(id string, args map[string]any, ok bool) {
+		t.Helper()
+		args["frame_id"] = id
+		args["point"] = []int{0, 0}
+		result, err := client.CallTool(ctx, &sdk.CallToolParams{Name: "kvm_scroll", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.IsError == ok {
+			t.Fatalf("scroll %v: %v", args, result.Content[0].(*sdk.TextContent).Text)
+		}
+	}
+	for _, tc := range []struct {
+		args map[string]any
+		want []string
+	}{
+		{map[string]any{"horizontal": 8}, []string{"WHEEL 0 8"}},
+		{map[string]any{"vertical": -2}, []string{"WHEEL -2 0"}},
+		{map[string]any{"horizontal": -10, "vertical": 10}, []string{"WHEEL 10 -10"}},
+		{map[string]any{"horizontal": 3, "shift_wheel": true}, []string{"KEYDOWN SHIFT", "WHEEL -3 0", "KEYUP SHIFT"}},
+	} {
+		obs, err := v.Observe(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Invalid axes must be rejected before consuming the observation.
+		for _, bad := range []map[string]any{
+			{}, {"vertical": 0, "horizontal": 0}, {"horizontal": 11}, {"vertical": -11},
+			{"shift_wheel": true, "vertical": 1}, {"shift_wheel": true, "horizontal": 1, "vertical": 1},
+		} {
+			call(obs.ID, bad, false)
+		}
+		call(obs.ID, tc.args, true)
+		d.mu.Lock()
+		got := slices.Clone(d.cmds)
+		d.cmds = nil
+		d.mu.Unlock()
+		want := append([]string{"ABS 0 0"}, tc.want...)
+		want = append(want, "RELEASE")
+		if !slices.Equal(got, want) {
+			t.Fatalf("scroll %v: got %v want %v", tc.args, got, want)
+		}
+	}
+}

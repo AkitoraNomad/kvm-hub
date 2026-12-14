@@ -10,7 +10,7 @@ import (
 )
 
 type readRequest struct {
-	ROI     []int  `json:"roi,omitempty" jsonschema:"Optional [left,top,right,bottom] exclusive bounds"`
+	ROI     []int  `json:"roi,omitempty" jsonschema:"Capture pixels [left,top,right,bottom], right and bottom exclusive. For a split diff, read one pane at a time and exclude its line-number gutter."`
 	Mode    string `json:"mode,omitempty" jsonschema:"Omit for UI, mixed columns or an editor with a gutter. Use block for single-column text on a uniform background. diff skips OCR."`
 	Centers bool   `json:"centers,omitempty" jsonschema:"Prefix each line with capture x,y and confidence percent"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum number of lines, default 40, maximum 256"`

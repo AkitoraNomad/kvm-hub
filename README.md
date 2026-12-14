@@ -38,12 +38,27 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 | 无硬件调试 | [离线回归](MCP.md#本地回归) | 使用 PNG 或 JPEG，不打开采集卡和串口 |
 | 检查已刷写的开发板 | [固件与串口诊断](esp32-s3/README.md) | 已运行 `s3_hid` 的板子无需为本次 Go 重构重新刷写 |
 
-从仓库根目录构建。使用 Go 1.27.3 或更新版本。采集驱动支持 Linux amd64 和 arm64。桌面端需要 Linux 图形环境和可用的图形驱动，CLI 可在无头环境单独构建。请根据枚举结果替换设备路径，并确认当前会话对设备有读写权限。
+<a id="build"></a>
+
+### 构建目录与命令
+
+使用 Go 1.27.3 或更新版本。采集驱动支持 Linux amd64 和 arm64。桌面端需要 Linux 图形环境和可用的图形驱动，CLI 可在无头环境单独构建。请根据枚举结果替换设备路径，并确认当前会话对设备有读写权限。
 
 ```bash
+# 在本仓库任意子目录执行，先切到含 go.mod 的仓库根目录
+cd "$(git rev-parse --show-toplevel)"
 # Linux Wayland 桌面版需要 C 编译器、pkg-config 和下列开发库
 pkg-config --modversion gtk+-3.0 wayland-client wayland-egl egl glesv2
 CGO_ENABLED=1 go build -o bin/ ./cmd/...
+```
+
+构建生成 `bin/kvm-hub`、`bin/kvm-mcp` 和 `bin/kvmctl`。如果使用无 Git 元数据的源码包，直接进入同时包含 `go.mod`、`cmd/` 和 `internal/` 的目录，跳过上面的 `cd`。
+
+**遇到 `pattern ./cmd/...: lstat ./cmd/: no such file or directory`** 时先检查 `pwd`。若当前已经在 `kvm-hub/cmd/`，`./cmd/...` 会指向不存在的 `cmd/cmd/`。也可以留在 `cmd/` 执行 `CGO_ENABLED=1 go build -o ../bin/ ./...`，产物仍写入仓库根目录的 `bin/`。后续示例均从仓库根目录执行。
+
+### 首次运行
+
+```bash
 ./bin/kvmctl devices
 ./bin/kvm-hub -desktop -port off         # 首次核对画面，暂不连接键鼠桥
 ```
