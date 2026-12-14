@@ -91,7 +91,7 @@ class OCR:
         # normal text alone. Never infer characters from a Java dictionary.
         lo, hi, _, _ = cv2.minMaxLoc(gray)
         if 16 <= hi-lo < 96:
-            gray = cv2.normalize(gray, None, 20, 240, cv2.NORM_MINMAX)
+            gray = enhance_faint(gray)
         if w <= 32*h:
             return self.line(gray)
         # Prefer a column of background near a natural word boundary.
@@ -127,6 +127,27 @@ class OCR:
             if text and confidence >= .35:
                 result.append(dict(text=text, bounds=rect, confidence=confidence))
         return result
+
+
+def enhance_faint(gray):
+    """Limit noise amplification on faint strokes without guessing glyphs."""
+    pixels = gray.astype(np.float32)
+    bg = np.median(pixels)
+    delta = bg - pixels
+    # A clean, flat background needs no smoothing.
+    if np.median(np.abs(delta)) < 1:
+        return cv2.normalize(gray, None, 20, 240, cv2.NORM_MINMAX)
+    dark_ink = bg >= 128
+    if not dark_ink:
+        delta = -delta
+    # Single outliers should not determine contrast. Remove a small noise
+    # floor and preserve polarity for light-on-dark editors.
+    contrast = np.percentile(delta, 99)
+    if contrast < 12:
+        return gray
+    delta = cv2.GaussianBlur(delta, (3, 3), .5)
+    ink = np.clip((delta/contrast - .10)/.90, 0, 1)
+    return np.uint8(240 - 220*ink if dark_ink else 20 + 220*ink)
 
 
 def runs(active):
