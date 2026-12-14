@@ -39,3 +39,55 @@ func TestIgnoreReferencesAndCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestInterfaceOCR(t *testing.T) {
+	for _, tc := range []struct {
+		raw, signature string
+		inferred       bool
+	}{
+		{"Optional<User> getUser();", "Optional<User> getUser()", false},
+		{"Optional<User>getUser();", "Optional<User> getUser()", false},
+		{"List<List<User>>findUsers(String name);", "List<List<User>> findUsers(String name)", false},
+		{"User[]list();", "User[] list()", false},
+		{"0ptional<User>getUser(J;", "Optional<User> getUser()", true},
+		{"0ptional<User>getUser();", "Optional<User> getUser()", true},
+		{"List<Item> getItems( J ;", "List<Item> getItems()", true},
+		{"List<Item> getItems(J value);", "List<Item> getItems(J value)", false},
+	} {
+		d, inferred := OutlineLine(tc.raw)
+		if d.Kind != "method" || d.Signature != tc.signature || inferred != tc.inferred {
+			t.Errorf("%q: %+v %v", tc.raw, d, inferred)
+		}
+		if inferred && Java(tc.raw).Kind != "" {
+			t.Errorf("guessed method used as strict evidence: %s", tc.raw)
+		}
+	}
+	for _, line := range []string{"getUser(J;", "List<User>getUser(J", "return getUser(J;", "repo.getUser(J;", "List<User>getUser(J; run();", "// List<User>getUser(J;", "0ptional<User>getUser(J name;"} {
+		if d, repaired := OutlineLine(line); repaired || d.Kind != "" {
+			t.Errorf("false method: %s %+v", line, d)
+		}
+	}
+}
+
+func TestOCRDistanceLimits(t *testing.T) {
+	for _, tc := range []struct {
+		kind, want, got string
+		raw, folded     int
+	}{
+		{"type", "ConformWidgetCountyInfoServiceImpl", "fonfornWidgetcountynfoSeviceInpl", 6, 3},
+		{"type", "BookStore", "Bookstore", 1, 0},
+		{"method", "loadOrder", "load0rder", 1, 0},
+		{"file", "Invoice.java", "lnvoice.java", 1, 0},
+		{"type", "OrderMapping", "OrderNapping", 1, 0},
+		{"type", "OrderMapping", "OrderMaping", 1, 1},
+	} {
+		if d, ok := Candidate(tc.kind, tc.want, tc.got); !ok || d.Raw != tc.raw || d.Folded != tc.folded {
+			t.Errorf("%s %+v %v", tc.got, d, ok)
+		}
+	}
+	for _, tc := range [][2]string{{"Book", "B00k"}, {"Reader", "Read"}, {"DatabaseRecord", "DatabaseService"}, {"BookService", "BookServiceImpl"}, {"CommandQueue", "commanDquEue"}} {
+		if _, ok := Candidate("type", tc[0], tc[1]); ok {
+			t.Errorf("unexpected near match %q", tc)
+		}
+	}
+}

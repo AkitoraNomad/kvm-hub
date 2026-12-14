@@ -48,6 +48,11 @@ func (editorOCR) Recognize(_ context.Context, g *image.Gray, r image.Rectangle) 
 	}
 	if g.Pix[0] == 80 {
 		items[1].Text = "public interface Store {"
+	} else if g.Pix[0] == 160 {
+		items[1].Text = "public interface BookStore {"
+		items[2].Text = "public interface BookStare {"
+		items[3].Text = "0ptional<User>getUser(J;"
+		items[3].Confidence = .91
 	}
 	return slices.DeleteFunc(items, func(el vision.Element) bool { return !el.Bounds.Rect().In(r) }), nil
 }
@@ -131,5 +136,52 @@ func TestSymbolWaitMCP(t *testing.T) {
 	}
 	if _, _, err := engine.Claim(fresh.FrameID); err != nil {
 		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.state = 160
+	d.mu.Unlock()
+	until(t, func() bool {
+		s, err := engine.Snapshot()
+		return err == nil && s.Gray.Pix[0] == 160
+	})
+	args = map[string]any{"kind": "type", "name": "Bookstore", "match": "ocr", "after_frame_id": fresh.FrameID, "timeout_ms": 500}
+	var near symbolResult
+	call("kvm_wait_symbol", args, &near)
+	if near.Status != "candidate" || near.Observed != "BookStore" || near.Distance == nil || near.Distance.Raw != 1 || near.Distance.Folded != 0 || near.FrameID != "" || near.InBaseline {
+		t.Fatal(near)
+	}
+	delete(args, "after_frame_id")
+	args["match"] = "invalid"
+	call("kvm_wait_symbol", args, nil)
+	args["match"] = "exact"
+	args["timeout_ms"] = 40
+	var strict symbolResult
+	call("kvm_wait_symbol", args, &strict)
+	if strict.Status != "timed_out" {
+		t.Fatal(strict)
+	}
+	args["match"] = "ocr"
+	args["name"] = "BookSture"
+	var tie symbolResult
+	call("kvm_wait_symbol", args, &tie)
+	if tie.Status != "ambiguous" || tie.FrameID != "" {
+		t.Fatal(tie)
+	}
+	var summary outline
+	call("kvm_code", map[string]any{"section": "all"}, &summary)
+	if !slices.Equal(summary.Methods, []string{"Optional<User> getUser()"}) || !slices.Equal(summary.Repairs, []methodRepair{{Index: 0, Raw: "0ptional<User>getUser(J;"}}) {
+		t.Fatal(summary)
+	}
+	args["name"] = "Bookstore"
+	args["after_frame_id"] = summary.FrameID
+	var prior symbolResult
+	call("kvm_wait_symbol", args, &prior)
+	if prior.Status != "candidate" || !prior.InBaseline || prior.FrameID != "" {
+		t.Fatal(prior)
+	}
+	var guessed symbolResult
+	call("kvm_wait_symbol", map[string]any{"kind": "method", "name": "getUser", "match": "ocr", "timeout_ms": 40}, &guessed)
+	if guessed.Status != "timed_out" {
+		t.Fatal(guessed)
 	}
 }

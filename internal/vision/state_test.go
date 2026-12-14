@@ -184,3 +184,21 @@ func TestDisconnectDuringRecognition(t *testing.T) {
 		t.Fatal("reintroduced private state after disconnect")
 	}
 }
+
+func TestElementRanking(t *testing.T) {
+	c := ElementCondition{Rank: func(s string) int { return map[string]int{"other": -1, "match": 0, "near": 1, "further": 3}[s] }}
+	lines := []Element{{Text: "other", Confidence: .95}, {Text: "further", Confidence: .9}, {Text: "near", Confidence: .9}, {Text: "near", Confidence: .8}, {Text: "match", Confidence: .51}}
+	if got, ok := c.pick(lines[:3], false, nil); !ok || got.Element.Text != "near" || got.Ambiguous {
+		t.Fatal(got)
+	}
+	if got, ok := c.pick(lines, false, nil); !ok || !got.Ambiguous {
+		t.Fatal(got)
+	}
+	if got, ok := c.pick(lines, false, func(el Element) bool { return el.Confidence > .85 }); !ok || got.Element.Text != "near" || got.Ambiguous {
+		t.Fatal(got)
+	}
+	lines[4].Confidence = .95
+	if got, ok := c.pick(lines, false, nil); !ok || got.Element.Text != "match" || got.Ambiguous {
+		t.Fatal(got)
+	}
+}

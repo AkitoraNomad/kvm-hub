@@ -29,6 +29,10 @@ var (
 	field      = regexp.MustCompile(`^(?:public|protected|private|static|final)\s+` + modifiers + `(` + typ + `)\s+(` + id + `)$`)
 	importDecl = regexp.MustCompile(`^import\s+(?:static\s+)?(` + qualified + `(?:\s*\.\s*\*)?)$`)
 	dotSpace   = regexp.MustCompile(`\s*\.\s*`)
+	// A closing generic or array bracket separates tokens even without spaces.
+	joinedMethod   = regexp.MustCompile(`([>\]])(` + id + `\s*\()`)
+	optionalOCR    = regexp.MustCompile(`^(` + modifiers + `)0ptional(\s*<)`)
+	emptyParamsOCR = regexp.MustCompile(`\(\s*J\s*;$`)
 )
 
 func ValidTarget(kind, name string) bool {
@@ -74,6 +78,9 @@ func Java(line string) Declaration {
 	if m := importDecl.FindStringSubmatch(s); m != nil {
 		return Declaration{"import", dotSpace.ReplaceAllString(m[1], "."), dotSpace.ReplaceAllString(s, ".")}
 	}
+	if strings.Contains(s, "(") {
+		s = joinedMethod.ReplaceAllString(s, "$1 $2")
+	}
 	if m := method.FindStringSubmatch(s); m != nil {
 		switch m[1] {
 		case "return", "throw", "new", "yield", "case", "assert", "if", "while", "switch", "for", "else", "do", "try", "catch", "public", "private", "protected", "static", "final", "default":
@@ -89,4 +96,27 @@ func Java(line string) Declaration {
 		return Declaration{"field", m[2], s}
 	}
 	return Declaration{}
+}
+
+// OutlineLine allows narrowly scoped OCR repairs for summaries only.
+// A guessed return type or closing parenthesis is never navigation evidence.
+func OutlineLine(line string) (Declaration, bool) {
+	d := Java(line)
+	if d.Kind != "" || len(line) > 2048 || strings.ContainsAny(line, "\r\n{}=") {
+		return d, false
+	}
+	s := strings.TrimSpace(line)
+	if !strings.HasSuffix(s, ";") || strings.Count(s, ";") != 1 || strings.Count(s, "(") != 1 {
+		return d, false
+	}
+	fixed := optionalOCR.ReplaceAllString(s, "${1}Optional$2")
+	if strings.Contains(fixed, ">") {
+		fixed = emptyParamsOCR.ReplaceAllString(fixed, "();")
+	}
+	if fixed != s {
+		if candidate := Java(fixed); candidate.Kind == "method" {
+			return candidate, true
+		}
+	}
+	return d, false
 }

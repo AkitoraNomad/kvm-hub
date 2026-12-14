@@ -167,6 +167,7 @@ type Match struct {
 	Element        Element
 	TimedOut       bool
 	AlreadyVisible bool
+	Ambiguous      bool
 }
 
 type TextCondition struct {
@@ -192,8 +193,11 @@ func (v *Engine) WaitFor(parent context.Context, c TextCondition) (Match, error)
 	if q == "" || len(c.Query) > 512 || timeout <= 0 || timeout > 60*time.Second {
 		return Match{}, errors.New("expected query of 1..512 bytes and timeout of 1..60000 ms")
 	}
-	return v.WaitElement(parent, ElementCondition{ROI: c.ROI, Timeout: timeout, Matches: func(line string) bool {
-		return strings.Contains(c.normalize(line), q)
+	return v.WaitElement(parent, ElementCondition{ROI: c.ROI, Timeout: timeout, Rank: func(line string) int {
+		if strings.Contains(c.normalize(line), q) {
+			return 0
+		}
+		return -1
 	}})
 }
 
@@ -202,7 +206,34 @@ type ElementCondition struct {
 	Mode         string
 	Timeout      time.Duration
 	AfterFrameID string
-	Matches      func(string) bool
+	// Negative rejects a line, zero is exact. Positive ranks are approximate
+	// matches, smaller is better. Tied approximations cannot prove a match.
+	Rank func(string) int
+}
+
+func (c ElementCondition) pick(items []Element, baseline bool, eligible func(Element) bool) (Match, bool) {
+	var result Match
+	best := -1
+	for _, el := range items {
+		// Even an uncertain baseline match should prevent claiming a new arrival.
+		if !baseline && el.Confidence < .6 {
+			continue
+		}
+		rank := c.Rank(el.Text)
+		if rank < 0 || eligible != nil && !eligible(el) {
+			continue
+		}
+		if rank == 0 {
+			return Match{Element: el}, true
+		}
+		if best < 0 || rank < best {
+			best = rank
+			result = Match{Element: el}
+		} else if rank == best {
+			result.Ambiguous = true
+		}
+	}
+	return result, best >= 0
 }
 
 // Inspect the original capture, even when the pre-action observation was a
@@ -235,7 +266,7 @@ func (v *Engine) baseline(ctx context.Context, c ElementCondition) (Sample, []El
 // WaitElement polls only new capture versions. When a baseline is supplied,
 // report an existing match separately and require changed pixels at the match.
 func (v *Engine) WaitElement(parent context.Context, c ElementCondition) (Match, error) {
-	if c.Matches == nil || c.Timeout <= 0 || c.Timeout > 60*time.Second || (c.Mode != "" && c.Mode != "block") {
+	if c.Rank == nil || c.Timeout <= 0 || c.Timeout > 60*time.Second || (c.Mode != "" && c.Mode != "block") {
 		return Match{}, errors.New("invalid element condition")
 	}
 	ctx, cancel := context.WithTimeout(parent, c.Timeout)
@@ -254,10 +285,9 @@ func (v *Engine) WaitElement(parent context.Context, c ElementCondition) (Match,
 		if err != nil {
 			return Match{}, err
 		}
-		for _, el := range items {
-			if c.Matches(el.Text) {
-				return Match{AlreadyVisible: true}, nil
-			}
+		if match, ok := c.pick(items, true, nil); ok {
+			match.AlreadyVisible = true
+			return match, nil
 		}
 		base, gen, previous = s, s.Gen, s.sourceVersion
 	}
@@ -298,19 +328,22 @@ func (v *Engine) WaitElement(parent context.Context, c ElementCondition) (Match,
 			}
 			gen = o.Generation
 			previous = o.sourceVersion
-			for _, el := range o.Elements {
-				if el.Confidence >= .6 && c.Matches(el.Text) {
-					if base.Gray != nil {
-						now, _, err := v.Reference(o.ID)
-						if err != nil {
-							return Match{}, err
-						}
-						if !Compare(base, now, el.Bounds.Rect()).Changed {
-							continue
-						}
-					}
-					return Match{FrameID: o.ID, Revision: o.Revision, Element: el}, nil
+			var eligible func(Element) bool
+			if base.Gray != nil {
+				now, _, err := v.Reference(o.ID)
+				if err != nil {
+					return Match{}, err
 				}
+				eligible = func(el Element) bool {
+					return Compare(base, now, el.Bounds.Rect()).Changed
+				}
+			}
+			if match, ok := c.pick(o.Elements, false, eligible); ok {
+				if match.Ambiguous {
+					return Match{Ambiguous: true}, nil
+				}
+				match.FrameID, match.Revision = o.ID, o.Revision
+				return match, nil
 			}
 		}
 		select {

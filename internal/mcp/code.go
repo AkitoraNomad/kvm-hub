@@ -16,13 +16,19 @@ type codeRequest struct {
 }
 
 type outline struct {
-	FrameID   string   `json:"frame_id"`
-	Types     []string `json:"types,omitempty"`
-	Methods   []string `json:"methods,omitempty"`
-	Imports   []string `json:"imports,omitempty"`
-	Fields    []string `json:"fields,omitempty"`
-	Truncated bool     `json:"truncated,omitempty"`
-	Hint      string   `json:"hint,omitempty"`
+	FrameID   string         `json:"frame_id"`
+	Types     []string       `json:"types,omitempty"`
+	Methods   []string       `json:"methods,omitempty"`
+	Repairs   []methodRepair `json:"method_repairs,omitempty"`
+	Imports   []string       `json:"imports,omitempty"`
+	Fields    []string       `json:"fields,omitempty"`
+	Truncated bool           `json:"truncated,omitempty"`
+	Hint      string         `json:"hint,omitempty"`
+}
+
+type methodRepair struct {
+	Index int    `json:"index"`
+	Raw   string `json:"raw"`
 }
 
 func summarize(o vision.Observation, section string, limit int) outline {
@@ -32,7 +38,7 @@ func summarize(o vision.Observation, section string, limit int) outline {
 		if el.Confidence < .6 {
 			continue
 		}
-		d := codeview.Java(el.Text)
+		d, inferred := codeview.OutlineLine(el.Text)
 		var dst *[]string
 		group := "dependencies"
 		switch d.Kind {
@@ -54,6 +60,9 @@ func summarize(o vision.Observation, section string, limit int) outline {
 			out.Truncated = true
 			break
 		}
+		if inferred {
+			out.Repairs = append(out.Repairs, methodRepair{Index: len(out.Methods), Raw: el.Text})
+		}
 		*dst = append(*dst, d.Signature)
 		remaining--
 	}
@@ -65,21 +74,64 @@ func summarize(o vision.Observation, section string, limit int) outline {
 
 type symbolRequest struct {
 	Kind    string `json:"kind" jsonschema:"type, method or file. For file use an isolated filename label ROI."`
-	Name    string `json:"name" jsonschema:"Exact case-sensitive Java identifier or filename including .java"`
+	Name    string `json:"name" jsonschema:"Java identifier or filename including .java"`
+	Match   string `json:"match,omitempty" jsonschema:"exact (default) or ocr for tentative near matches of names at least 6 characters long"`
 	ROI     []int  `json:"roi,omitempty" jsonschema:"Editor text or one filename label, [left,top,right,bottom]"`
 	After   string `json:"after_frame_id,omitempty" jsonschema:"Latest pre-action observation ID. Require a new declaration or label, not just presence."`
 	Timeout int    `json:"timeout_ms,omitempty" jsonschema:"1..60000 milliseconds. Default 5000."`
 }
 
 type symbolResult struct {
-	Status     string `json:"status"`
-	FrameID    string `json:"frame_id,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
-	Confidence int    `json:"confidence_pct,omitempty"`
+	Status     string             `json:"status"`
+	FrameID    string             `json:"frame_id,omitempty"`
+	Evidence   string             `json:"evidence,omitempty"`
+	Confidence int                `json:"confidence_pct,omitempty"`
+	Observed   string             `json:"observed_name,omitempty"`
+	Distance   *codeview.Distance `json:"distance,omitempty"`
+	InBaseline bool               `json:"in_baseline,omitempty"`
+}
+
+func (a symbolRequest) rank(line string) int {
+	d := codeview.Java(line)
+	if d.Kind != a.Kind {
+		return -1
+	}
+	if d.Name == a.Name {
+		return 0
+	}
+	if a.Match == "ocr" {
+		if diff, ok := codeview.Candidate(a.Kind, a.Name, d.Name); ok {
+			// The raw distance is capped at six. Prefer fewer edits after folding.
+			return 1 + diff.Folded*7 + diff.Raw
+		}
+	}
+	return -1
+}
+
+func (a symbolRequest) result(m vision.Match) symbolResult {
+	if m.Ambiguous {
+		return symbolResult{Status: "ambiguous", InBaseline: m.AlreadyVisible}
+	}
+	if m.TimedOut {
+		return symbolResult{Status: "timed_out"}
+	}
+	d := codeview.Java(m.Element.Text)
+	if d.Name != a.Name {
+		diff, _ := codeview.Candidate(a.Kind, a.Name, d.Name)
+		return symbolResult{Status: "candidate", Evidence: d.Signature, Confidence: int(m.Element.Confidence * 100), Observed: d.Name, Distance: &diff, InBaseline: m.AlreadyVisible}
+	}
+	if m.AlreadyVisible {
+		return symbolResult{Status: "already_visible"}
+	}
+	status := "visible"
+	if a.After != "" {
+		status = "appeared"
+	}
+	return symbolResult{Status: status, FrameID: m.FrameID, Evidence: d.Signature, Confidence: int(m.Element.Confidence * 100)}
 }
 
 func (g *Gateway) addCode() {
-	tool(g, "kvm_code", "Compact visible Java OCR outline. Single-line declarations only, no bodies or field initializers. Inferred text, not a complete project or dependency graph.", true, func(ctx context.Context, a codeRequest) (outline, error) {
+	tool(g, "kvm_code", "Compact visible Java OCR outline. Single-line declarations only. Check method_repairs for inferred signatures and raw text (zero-based method index).", true, func(ctx context.Context, a codeRequest) (outline, error) {
 		if a.Section == "" {
 			a.Section = "all"
 		}
@@ -100,7 +152,10 @@ func (g *Gateway) addCode() {
 		}
 		return summarize(o, a.Section, a.Limit), nil
 	})
-	tool(g, "kvm_wait_symbol", "Wait for an exact visible Java declaration or isolated .java label. Pass after_frame_id before any further read to distinguish appeared from already_visible. OCR cannot verify focus or the active tab.", true, func(ctx context.Context, a symbolRequest) (symbolResult, error) {
+	tool(g, "kvm_wait_symbol", "Wait for a Java declaration or .java label. Use after_frame_id before any further read. With match=ocr, candidate and ambiguous require re-observation and do not confirm navigation.", true, func(ctx context.Context, a symbolRequest) (symbolResult, error) {
+		if a.Match != "" && a.Match != "exact" && a.Match != "ocr" {
+			return symbolResult{}, errors.New("match must be exact or ocr")
+		}
 		if !codeview.ValidTarget(a.Kind, a.Name) {
 			return symbolResult{}, errors.New("expected type or method with a Java identifier, or file with a .java filename")
 		}
@@ -119,24 +174,11 @@ func (g *Gateway) addCode() {
 		}
 		match, err := g.engine.WaitElement(ctx, vision.ElementCondition{
 			ROI: a.ROI, Mode: mode, Timeout: time.Duration(a.Timeout) * time.Millisecond, AfterFrameID: a.After,
-			Matches: func(line string) bool {
-				d := codeview.Java(line)
-				return d.Kind == a.Kind && d.Name == a.Name
-			},
+			Rank: a.rank,
 		})
 		if err != nil {
 			return symbolResult{}, err
 		}
-		if match.AlreadyVisible {
-			return symbolResult{Status: "already_visible"}, nil
-		}
-		if match.TimedOut {
-			return symbolResult{Status: "timed_out"}, nil
-		}
-		status := "visible"
-		if a.After != "" {
-			status = "appeared"
-		}
-		return symbolResult{Status: status, FrameID: match.FrameID, Evidence: codeview.Java(match.Element.Text).Signature, Confidence: int(match.Element.Confidence * 100)}, nil
+		return a.result(match), nil
 	})
 }
