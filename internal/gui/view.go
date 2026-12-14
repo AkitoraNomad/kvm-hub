@@ -137,7 +137,7 @@ func (a *app) view(c *ui.Context) {
 			}).Draw(a.preview.draw)
 		} else {
 			screen.Center().Children(func() {
-				msg := "正在连接 " + a.cfg.Video.Device
+				msg := "正在连接 " + a.videoNode
 				if err != nil {
 					msg = err.Error() + "  ·  正在重试"
 				}
@@ -180,7 +180,7 @@ func (a *app) settings(c *ui.Context) {
 			changed = true
 		}
 		if ui.Select(c, &d.Video.Format, formats).Width(92).Changed() || changed {
-			a.modes = capture.Modes(d.Video.Device, d.Video.Format)
+			a.modes = capture.Modes(a.videoPath(d.Video.Device), d.Video.Format)
 		}
 		var sizes, rates []string
 		for _, m := range a.modes {

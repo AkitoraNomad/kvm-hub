@@ -3,7 +3,27 @@ package settings
 import (
 	"image"
 	"testing"
+
+	"kvm-hub/internal/capture"
 )
+
+func TestDefaultVideo(t *testing.T) {
+	camera := capture.Device{Path: "/dev/video4", Name: "Integrated Camera", Formats: []string{"YUYV"}}
+	card := capture.Device{Path: "/dev/video0", ByID: "/dev/v4l/by-id/card", Name: "USB3.0 UHD: USB3.0 UHD", Formats: []string{"YUYV"}}
+	if path := defaultVideo([]capture.Device{camera, card}); path != card.ByID {
+		t.Fatal(path)
+	}
+	other := card
+	other.Path, other.ByID = "/dev/video6", ""
+	if path := defaultVideo([]capture.Device{other}); path != other.Path {
+		t.Fatal(path)
+	}
+	for _, list := range [][]capture.Device{nil, {camera}, {other, card}} {
+		if path := defaultVideo(list); path != "" {
+			t.Fatal("unexpected default", path)
+		}
+	}
+}
 
 func TestSettings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

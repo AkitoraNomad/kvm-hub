@@ -33,7 +33,7 @@
 
 | 命令行参数 | 用途 |
 | --- | --- |
-| `-device /dev/video4` | 独立只读观察，默认不打开串口 |
+| `-device <采集设备路径>` | 独立只读观察，默认不打开串口。优先使用 `kvmctl devices` 列出的 by-id 链接 |
 | `-image fixture.png` | 使用离线 PNG 或 JPEG。禁止启用输入 |
 | `-active 0,0,1920,1080` | 有效区域，使用 x、y、宽、高 |
 | `-allow-images` | 额外授权显式 PNG 请求 |
@@ -89,7 +89,7 @@ python3 scripts/mcp_smoke.py -image fixture.png -allow-images
 # 与正在运行的 GUI 共享采集
 python3 scripts/mcp_smoke.py -connect
 # 独立使用采集卡，先关闭 GUI
-python3 scripts/mcp_smoke.py -device /dev/video4 -allow-images
+python3 scripts/mcp_smoke.py -allow-images
 ```
 
 诊断脚本无输入动作，仅输出计数、状态与耗时。测试私有套接字需要允许创建本地 Unix socket。`TestControlMCP` 使用内存 MCP 客户端、模拟 HID 和随输入变化的模拟画面，验证表单回显、拒绝重复动作、拒绝过期目标以及拖动中途接管。

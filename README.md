@@ -17,7 +17,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 | 所在端 | 本机验证配置 | 用途 |
 | --- | --- | --- |
-| 控制机 | MS2131 USB3.0 UHD，`345f:2131` | `/dev/video4` 输出 YUYV 4:2:2，`/dev/video5` 仅提供元数据 |
+| 控制机 | MS2131 USB3.0 UHD，`345f:2131` | 视频节点输出 YUYV 4:2:2，另一个节点仅提供元数据 |
 | 控制机 | CH340，`1a86:7523` | `/dev/ttyUSB0`，115200 8N1，收发 ASCII 命令 |
 | 目标机 | ESP32-S3 原生 USB，`303a:4004` | 接收键盘与绝对鼠标报告 |
 
@@ -36,9 +36,13 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 pkg-config --modversion gtk+-3.0 wayland-client wayland-egl egl glesv2
 CGO_ENABLED=1 go build -o bin/ ./cmd/...
 ./bin/kvmctl devices
-./bin/kvmctl status -device /dev/video4 -port /dev/ttyUSB0
-./bin/kvm-hub -device /dev/video4 -port /dev/ttyUSB0
+./bin/kvmctl status -port /dev/ttyUSB0
+./bin/kvm-hub -port /dev/ttyUSB0
 ```
+
+没有已保存的视频配置时，程序会自动选择唯一的支持 YUYV 的 `USB3.0 UHD` 采集卡。其他型号或多张同名采集卡需在「设备与显示」选择，或使用 `-device` 指定 `kvmctl devices` 列出的路径。GUI 显示当前节点，应用设置时优先保存 `/dev/v4l/by-id/` 下的链接。CLI 和独立 MCP 使用自动选择或显式参数，不读取 GUI 配置。
+
+**更换设备后出现格式错误**　例如请求 YUYV 却收到 GREY 360×360，先检查旧的 `/dev/videoN` 是否已分配给内置摄像头。运行 `./bin/kvmctl devices` 核对名称和格式，重新选择采集卡并点击「应用并重连」。无持久链接的设备仍使用节点编号，重新插拔后需核对。
 
 也可以直接指定启动页面或服务。
 
@@ -68,8 +72,8 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 使用相同设备前请先关闭占用它的窗口。以下命令不产生键鼠动作。截图包含目标桌面内容，写入新文件。
 
 ```bash
-./bin/kvmctl probe -device /dev/video4 -duration 30s
-./bin/kvmctl snapshot -device /dev/video4 -o desktop.png
+./bin/kvmctl probe -duration 30s
+./bin/kvmctl snapshot -o desktop.png
 ./bin/kvmctl hid -port /dev/ttyUSB0 -count 50 PING
 ./bin/kvmctl hid -port /dev/ttyUSB0 STATUS
 ```

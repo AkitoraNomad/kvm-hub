@@ -38,6 +38,9 @@ func run(ctx context.Context, args []string) error {
 	if args[0] == "devices" {
 		for _, v := range capture.Devices() {
 			fmt.Println(v.Path, v.Name, v.Formats)
+			if v.ByID != "" {
+				fmt.Println("  by-id:", v.ByID)
+			}
 			for _, f := range v.Formats {
 				if f != "YUYV" && f != "MJPG" {
 					continue

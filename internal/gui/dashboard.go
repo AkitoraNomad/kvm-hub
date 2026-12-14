@@ -252,7 +252,7 @@ func (a *app) devicesCard(c *ui.Context) {
 	rule(c)
 	row(c).Children(func() {
 		label(c, "视频采集").TextColor(ink)
-		label(c, a.cfg.Video.Device)
+		label(c, a.videoNode)
 		ui.Spacer(c)
 		if fresh {
 			badge(c, "在线", true)

@@ -54,12 +54,36 @@ func ioctl[T any](fd int, op uintptr, p *T) error {
 }
 
 type Device struct {
-	Path, Name string
-	Formats    []string
+	Path, Name, ByID string
+	Formats          []string
+}
+
+// PreferredPath pins retries to the same device even if its node changes.
+func (d Device) PreferredPath() string {
+	if d.ByID != "" {
+		return d.ByID
+	}
+	return d.Path
+}
+
+func deviceLinks(dir string) map[string]string {
+	links, _ := filepath.Glob(filepath.Join(dir, "*"))
+	result := make(map[string]string)
+	for _, link := range links {
+		if node, err := filepath.EvalSymlinks(link); err == nil && result[node] == "" {
+			result[node] = link
+		}
+	}
+	return result
+}
+
+func fourCC(x uint32) string {
+	return string([]byte{byte(x), byte(x >> 8), byte(x >> 16), byte(x >> 24)})
 }
 
 func Devices() []Device {
 	var list []Device
+	byID := deviceLinks("/dev/v4l/by-id")
 	paths, _ := filepath.Glob("/dev/video*")
 	for _, path := range paths {
 		fd, e := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -74,14 +98,13 @@ func Devices() []Device {
 		}
 		if e == nil && flags&1 != 0 && flags&0x4000000 != 0 {
 			name, _ := os.ReadFile("/sys/class/video4linux/" + filepath.Base(path) + "/name")
-			dev := Device{Path: path, Name: strings.TrimSpace(string(name))}
+			dev := Device{Path: path, Name: strings.TrimSpace(string(name)), ByID: byID[path]}
 			for i := uint32(0); i < 128; i++ {
 				desc := [16]uint32{i, capture}
 				if ioctl(fd, 0xc0405602, &desc) != nil {
 					break
 				}
-				x := desc[11]
-				dev.Formats = append(dev.Formats, string([]byte{byte(x), byte(x >> 8), byte(x >> 16), byte(x >> 24)}))
+				dev.Formats = append(dev.Formats, fourCC(desc[11]))
 			}
 			list = append(list, dev)
 		}
@@ -103,6 +126,9 @@ type Camera struct {
 }
 
 func Open(cfg Config) (*Camera, error) {
+	if cfg.Device == "" {
+		return nil, errors.New("no capture card selected; select a video device or pass -device")
+	}
 	if cfg.Width < 2 || cfg.Height < 2 || cfg.FPS <= 0 || cfg.Width > 16384 || cfg.Height > 16384 || cfg.FPS > 1000 {
 		return nil, errors.New("invalid video mode")
 	}
@@ -130,10 +156,10 @@ func (c *Camera) start(cfg Config) error {
 	if err := ioctl(c.fd, setFormat, &f); err != nil {
 		return fmt.Errorf("S_FMT: %w", err)
 	}
-	w, h := int(f[2]), int(f[3])
-	if w < 2 || h < 2 || w > 16384 || h > 16384 || w%2 != 0 || h%2 != 0 || f[4] != pixel || f[5] != 1 || (pixel == yuyv && f[6] < uint32(w*2)) {
-		return fmt.Errorf("unsupported negotiated format %v", f[2:7])
+	if err := checkFormat(cfg, f); err != nil {
+		return err
 	}
+	w, h := int(f[2]), int(f[3])
 	p := [51]uint32{capture, 0, 0, 1, uint32(cfg.FPS)}
 	if err := ioctl(c.fd, setParams, &p); err != nil {
 		return fmt.Errorf("S_PARM: %w", err)
@@ -177,6 +203,17 @@ func (c *Camera) start(cfg Config) error {
 		return fmt.Errorf("STREAMON: %w", err)
 	}
 	c.streaming = true
+	return nil
+}
+
+func checkFormat(cfg Config, f [52]uint32) error {
+	w, h, got := f[2], f[3], fourCC(f[4])
+	if got != cfg.Format {
+		return fmt.Errorf("%s: requested %s, got %q %dx%d; check video device", cfg.Device, cfg.Format, got, w, h)
+	}
+	if w < 2 || h < 2 || w > 16384 || h > 16384 || w%2 != 0 || h%2 != 0 || f[5] != 1 || (f[4] == yuyv && f[6] < w*2) {
+		return fmt.Errorf("%s: unsupported %s %dx%d field=%d stride=%d", cfg.Device, got, w, h, f[5], f[6])
+	}
 	return nil
 }
 

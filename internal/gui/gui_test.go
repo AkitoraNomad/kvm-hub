@@ -20,6 +20,26 @@ import (
 	"kvm-hub/internal/wayland"
 )
 
+func TestVideoChoiceAfterRenumber(t *testing.T) {
+	card := capture.Device{Path: "/dev/video0", ByID: "/dev/v4l/by-id/card", Formats: []string{"YUYV"}}
+	ir := capture.Device{Path: "/dev/video4", ByID: "/dev/v4l/by-id/ir", Formats: []string{"GREY"}}
+	var a app
+	for _, path := range []string{card.ByID, card.Path} {
+		a.cfg.Video.Device = path
+		a.draft = a.cfg
+		a.videoChoices([]capture.Device{ir, card})
+		if !slices.Equal(a.devices, []string{card.Path}) || a.draft.Video.Device != card.Path || a.videoPath(a.draft.Video.Device) != card.ByID {
+			t.Fatal(a.devices, a.draft)
+		}
+	}
+	a.cfg.Video.Device = card.ByID
+	a.draft = a.cfg
+	a.videoChoices([]capture.Device{ir})
+	if a.videoPath(a.draft.Video.Device) != card.ByID {
+		t.Fatal("lost disconnected device")
+	}
+}
+
 type bridge struct {
 	mu  sync.Mutex
 	log []string

@@ -8,6 +8,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/hid"
@@ -21,14 +22,21 @@ type Settings struct {
 	WindowWidth, WindowHeight int
 }
 
-func Defaults() Settings {
-	path := "/dev/video4"
-	for _, d := range capture.Devices() {
-		if d.Name == "USB3.0 UHD: USB3.0 UHD" {
-			path = d.Path
-			break
+func defaultVideo(devices []capture.Device) string {
+	var path string
+	for _, d := range devices {
+		if d.Name == "USB3.0 UHD: USB3.0 UHD" && slices.Contains(d.Formats, "YUYV") {
+			if path != "" {
+				return "" // Multiple cards require explicit selection.
+			}
+			path = d.PreferredPath()
 		}
 	}
+	return path
+}
+
+func Defaults() Settings {
+	path := defaultVideo(capture.Devices())
 	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Device: path, Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Port: hid.DefaultPort(), Render: "packed", Fit: "fit"}
 }
 

@@ -45,6 +45,8 @@ type app struct {
 	preview           preview
 	panel             bool
 	devices, ports    []string
+	videoPaths        map[string]string
+	videoNode         string
 	formats           map[string][]string
 	modes             []capture.Mode
 	size, rate, limit string
@@ -59,6 +61,7 @@ type app struct {
 
 func (a *app) startVideo() {
 	a.stopVideo()
+	a.videoNode = displayNode(a.cfg.Video.Device)
 	a.feed = &capture.Feed{}
 	a.views = 0
 	a.metrics = ""
@@ -249,6 +252,7 @@ func (a *app) poll() {
 		a.input.release()
 	}
 	if elapsed := time.Since(a.lastTick); elapsed >= time.Second {
+		a.videoNode = displayNode(a.cfg.Video.Device)
 		fps, _ := s.Rates()
 		a.sampleRate(s.Frames, elapsed)
 		a.metrics = fmt.Sprintf("采集 %.1f fps     预览 %.1f fps     取帧 %.2f ms     跳过 %d     缺口 %d", fps, float64(a.preview.frames-a.views)/elapsed.Seconds(), float64(a.preview.latency)/1e6, s.Skipped, s.Gaps)
@@ -320,21 +324,7 @@ func (a *app) edit() {
 	a.input.release()
 	a.panel = true
 	a.draft = a.cfg
-	a.devices = []string{a.cfg.Video.Device}
-	a.formats = map[string][]string{}
-	for _, d := range capture.Devices() {
-		for _, f := range d.Formats {
-			if f == "MJPG" || f == "YUYV" {
-				a.formats[d.Path] = append(a.formats[d.Path], f)
-			}
-		}
-		if len(a.formats[d.Path]) == 0 {
-			continue
-		}
-		if !slices.Contains(a.devices, d.Path) {
-			a.devices = append(a.devices, d.Path)
-		}
-	}
+	a.videoChoices(capture.Devices())
 	a.ports = []string{"off"}
 	a.ports = append(a.ports, hid.Ports()...)
 	if a.cfg.Port != "" && !slices.Contains(a.ports, a.cfg.Port) {
@@ -346,8 +336,52 @@ func (a *app) edit() {
 	a.modes = capture.Modes(a.cfg.Video.Device, a.cfg.Video.Format)
 }
 
+func displayNode(path string) string {
+	if path == "" {
+		return "未选择"
+	}
+	if node, err := filepath.EvalSymlinks(path); err == nil {
+		return node
+	}
+	return filepath.Base(path)
+}
+
+// Keep the short node in the selector and the corresponding stable link
+// from the same enumeration for applying the selection.
+func (a *app) videoChoices(devices []capture.Device) {
+	a.devices = nil
+	a.videoPaths = map[string]string{}
+	a.formats = map[string][]string{}
+	for _, d := range devices {
+		for _, f := range d.Formats {
+			if f == "MJPG" || f == "YUYV" {
+				a.formats[d.Path] = append(a.formats[d.Path], f)
+			}
+		}
+		if len(a.formats[d.Path]) == 0 {
+			continue
+		}
+		a.devices = append(a.devices, d.Path)
+		a.videoPaths[d.Path] = d.PreferredPath()
+		if d.ByID != "" && a.cfg.Video.Device == d.ByID {
+			a.draft.Video.Device = d.Path
+		}
+	}
+	if !slices.Contains(a.devices, a.draft.Video.Device) {
+		a.devices = append(a.devices, a.draft.Video.Device)
+	}
+}
+
+func (a *app) videoPath(node string) string {
+	if path := a.videoPaths[node]; path != "" {
+		return path
+	}
+	return node
+}
+
 func (a *app) apply() {
 	cfg := a.draft
+	cfg.Video.Device = a.videoPath(cfg.Video.Device)
 	if a.win != nil {
 		cfg.WindowWidth, cfg.WindowHeight = a.win.Size()
 	}
