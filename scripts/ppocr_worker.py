@@ -10,10 +10,10 @@ import cv2
 import numpy as np
 import openvino as ov
 
-MODELS = Path(os.getenv("KVM_OCR_MODELS", Path(__file__).resolve().parents[1] / ".cache/ocr"))
+MODELS = Path(os.getenv("KVM_OCR_MODELS") or Path(__file__).resolve().parents[1] / ".cache/ocr")
 DEVICE = os.getenv("KVM_OCR_DEVICE", "CPU")
 DH, DW = 544, 960
-RH, RW = 48, 320
+RH, RW, WIDE = 48, 320, 960
 
 
 class OCR:
@@ -36,6 +36,8 @@ class OCR:
 
         self.det = compile_stage("det", DH, DW)
         self.rec = compile_stage("rec", RH, RW)
+        self.wide = None
+        self.compile_wide = lambda: compile_stage("rec", RH, WIDE)
 
     def boxes(self, gray):
         h, w = gray.shape
@@ -62,10 +64,18 @@ class OCR:
 
     def line(self, gray):
         h, w = gray.shape
-        width = max(1, min(RW, round(w * RH / h)))
-        x = np.zeros((1, 3, RH, RW), np.float32)
+        # A width of 320 yields just 40 CTC timesteps. Never squeeze a
+        # whole terminal row into that budget. Compile the wide graph lazily.
+        target = round(w * RH / h)
+        model, limit = self.rec, RW
+        if target > RW:
+            if self.wide is None:
+                self.wide = self.compile_wide()
+            model, limit = self.wide, WIDE
+        width = max(1, min(limit, target))
+        x = np.zeros((1, 3, RH, limit), np.float32)
         x[0, :, :, :width] = cv2.resize(gray, (width, RH)).astype(np.float32) / 127.5 - 1
-        result = self.rec(x)
+        result = model(x)
         prev = 0
         chars, scores = [], []
         for i, score in zip(result[1].flat, result[0].flat):
@@ -75,14 +85,77 @@ class OCR:
             prev = i
         return "".join(chars).strip(), min(1., sum(scores) / max(1, len(scores)))
 
-    def recognize(self, gray):
+    def read_line(self, gray):
+        h, w = gray.shape
+        if w <= 32*h:
+            return self.line(gray)
+        # Prefer a column of background near a natural word boundary.
+        mask = foreground(gray)
+        ink = np.count_nonzero(mask, axis=0)
+        chunks = []
+        start = 0
+        while w - start > 32*h:
+            left, right = start + 14*h, start + 24*h
+            gaps = runs(ink[left:right] == 0)
+            if gaps:
+                lo, hi = max(gaps, key=lambda pair: pair[1]-pair[0])
+                cut, space = left + (hi+lo)//2, hi-lo >= h*.22
+            else:
+                cut, space = left + int(ink[left:right].argmin()), False
+            chunks.append((*self.line(gray[:, start:cut]), space))
+            start = cut
+        chunks.append((*self.line(gray[:, start:]), False))
+        total = sum(len(t) for t, _, _ in chunks)
+        return ("".join(t + (" " if space else "") for t, _, space in chunks).strip(),
+                sum(len(t)*c for t, c, _ in chunks) / max(1, total))
+
+    def recognize(self, gray, mode="sparse"):
+        rects = block_boxes(gray) if mode == "block" else []
+        if not rects:
+            rects = self.boxes(gray)
+        if not rects and gray.shape[0] <= 96:
+            rects = block_boxes(gray)
         result = []
-        for rect in self.boxes(gray)[:257]:
+        for rect in rects[:257]:
             x, y, right, bottom = rect
-            text, confidence = self.line(gray[y:bottom, x:right])
+            text, confidence = self.read_line(gray[y:bottom, x:right])
             if text and confidence >= .35:
                 result.append(dict(text=text, bounds=rect, confidence=confidence))
         return result
+
+
+def runs(active):
+    edges = np.flatnonzero(np.diff(np.pad(active.astype(np.int8), 1)))
+    return [(int(a), int(b)) for a, b in edges.reshape(-1, 2)]
+
+
+def foreground(gray):
+    # Relative contrast handles light and dark text blocks identically.
+    bg = int(np.median(gray))
+    delta = cv2.absdiff(gray, bg)
+    level, _ = cv2.threshold(delta, 0, 255, cv2.THRESH_OTSU)
+    return delta > max(12, level*.7)
+
+
+def block_boxes(gray):
+    """Project lines before detection downscaling for dense, single-column text."""
+    h, w = gray.shape
+    mask = foreground(gray)
+    rows = np.count_nonzero(mask, axis=1) >= 2
+    rows[1:-1] |= rows[:-2] & rows[2:]
+    spans = [(a, b) for a, b in runs(rows) if b-a >= 3]
+    rects = []
+    for i, (top, bottom) in enumerate(spans):
+        height = bottom-top
+        if height > 64:
+            return []
+        cols = np.flatnonzero(mask[top:bottom].any(axis=0))
+        pad = max(2, round(height*.3))
+        above = (spans[i-1][1]+top)//2 if i else 0
+        below = (bottom+spans[i+1][0])//2 if i+1 < len(spans) else h
+        rects.append([max(0, int(cols[0])-pad), max(above, top-pad),
+                      min(w, int(cols[-1])+1+pad), min(below, bottom+pad)])
+    return rects
 
 
 def main():
@@ -94,7 +167,7 @@ def main():
         if header["version"] != 1 or not (0 < w*h <= 4096*2304 and min(w, h) > 0):
             raise ValueError("invalid frame header")
         frame = np.frombuffer(source.read(w*h), dtype=np.uint8).reshape(h, w)
-        print(json.dumps(engine.recognize(frame), ensure_ascii=False, allow_nan=False), flush=True)
+        print(json.dumps(engine.recognize(frame, header["mode"]), ensure_ascii=False, allow_nan=False), flush=True)
         del frame
 
 

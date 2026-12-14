@@ -2,7 +2,9 @@
 
 ## 使用方式
 
-默认使用 Tesseract。桌面程序和独立 MCP 均接受 `-ocr-worker`，只在第一次文字识别时启动指定的本机可执行程序。`-connect` 使用 GUI 端已经选择的后端。程序不会自动切换推理设备，工作进程异常时返回错误，下次观察重新启动。需要恢复 Tesseract 时去掉 `-ocr-worker`。
+MCP 默认使用 Tesseract。`-connect` 使用 GUI 中 MCP 服务选择的后端。默认启动时，区域 OCR 会单独查找 `KVM_OCR_MODELS` 或相对于 `bin/kvm-hub` 的 `../.cache/ocr`。模型齐全时，首次识别用 `python3 -I` 运行内嵌适配器。请把依赖安装在系统或当前虚拟环境中。模型缺失时使用 Tesseract，自动选择的适配器运行失败时结果栏会标明回退。
+
+桌面程序和独立 MCP 均接受 `-ocr-worker`。显式指定工作进程或具体的 Tesseract 语言（如 `-ocr chi_sim`）会覆盖区域自动选择。显式工作进程异常时返回错误，下次观察重新启动。
 
 PP-OCRv5 Mobile 适配器需要 Python 3、NumPy、OpenCV、OpenVINO 及所选设备驱动。Go 构建无需链接这些库。默认设备是 CPU。用 `KVM_OCR_DEVICE=NPU` 或 `GPU` 显式选择设备。模型默认位于仓库的 `.cache/ocr`，可由 `KVM_OCR_MODELS` 指向已校验模型的目录。
 
@@ -25,7 +27,7 @@ KVM_OCR_DEVICE=NPU python3 scripts/mcp_smoke.py -image fixture.png -ocr-worker .
 
 - `internal/vision` 定义 `PerceptionProvider`，接收亮度图和识别区域，返回采集坐标下的文字、边界和置信度。`BlockProvider` 是可选的密集文本接口。区域缓存、变化合并、稳定 ID 和版本历史由 Go 维护。
 - `internal/ocr` 提供 Tesseract 和通用工作进程适配器。命令入口创建提供方，GUI、MCP 和采集模块均不解析模型权重或选择加速设备。
-- [PP-OCR 适配器](scripts/ppocr_worker.py)负责模型编译、归一化、水平文本框提取和 CTC 解码。固定检测输入 960×544，识别输入 320×48。识别图在输出端取 Top-1。当前适配器对 block 和普通文字使用同一模型，block 模式在 Go 端整区刷新。
+- [PP-OCR 适配器](scripts/ppocr_worker.py)负责模型编译、归一化、水平文本框提取和 CTC 解码。固定检测输入 960×544。短行使用 320×48，长行按需编译 960×48 识别图，超长行优先在空白处切分并拼回同一文字框。密集文本模式在选区原始分辨率上按明暗差分行，适合背景均匀的单栏内容。分行失败时使用普通检测。多栏菜单或复杂界面建议使用普通模式。
 - 按需识别，无任务时不持续推理。独立进程在主程序退出时关闭。它与本机用户具有相同的文件访问权限，请仅使用受信任的程序。工作进程接收请求范围内的像素，未开启截图工具时同样如此。
 
 ### 自定义工作进程协议 v1
@@ -44,7 +46,18 @@ stdout 每次只写一行 JSON 数组并立即刷新。没有结果返回 `[]`�
 
 单次调用最长 15 秒，受上层上下文进一步限制。响应行须小于 1 MiB，最多 257 项，保留 256 项并用第 257 项指示截断。无效框、非法置信度、超时或进程退出会丢弃当前管道，避免错配下一次响应。
 
-## 2026-12-14 离线结果
+## 区域小字和长行回归测试
+
+使用 ImageMagick、Noto Sans CJK 和 Noto Sans Mono 生成深浅背景的菜单、中英混排、终端、长句和小字。两倍尺寸绘制后缩小一半，通过离线 MCP 读取，按 NFKC 归一化并去除空白，保留大小写，以编辑距离除以参考字符数。该指标不衡量缩进、空格或换行的准确性。
+
+```bash
+python3 scripts/bench_region.py --worker ./scripts/ppocr_worker.py --max-cer 0.05 -v
+KVM_OCR_DEVICE=NPU python3 scripts/bench_region.py --worker ./scripts/ppocr_worker.py --block --max-cer 0.05
+```
+
+本机五组合成样例共 413 字符。原默认 Tesseract（仅 chi_sim）错 60 个，原固定宽度 PP-OCR 错 303 个，包含两行完全漏识别的长句。改动后 CPU、NPU 分别运行普通与密集模式，四次均错 3 个（0.7%）。剩余错误集中在终端小字的数字 0 和字母 e、大小写混淆。样例不包含真实采集卡画面。
+
+## 2026-12-14 离线结果（原固定宽度版本）
 
 控制机为 Core Ultra X7 358H、Arc B390、Intel AI Boost。OpenVINO 2026.5.0，OpenCV 5.1.0。使用独立 stdio MCP 和同一张合成深色背景图，24 号字，整幅 1920×1080 有 12 个中英文标签，局部 600×270 有 4 个。单位均为毫秒。
 

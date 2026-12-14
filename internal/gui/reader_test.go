@@ -172,12 +172,17 @@ func TestRegionModel(t *testing.T) {
 	}
 	flags := flag.NewFlagSet("region-test", flag.ContinueOnError)
 	cfg := ocr.Flags(flags)
-	if err := flags.Parse([]string{"-ocr-worker", "../../scripts/ppocr_worker.py"}); err != nil {
-		t.Fatal(err)
+	if os.Getenv("KVM_OCR_MODELS") == "" {
+		t.Setenv("KVM_OCR_MODELS", "../../.cache/ocr")
 	}
-	provider, closeProvider := cfg.Open()
+	base, closeBase := cfg.Open()
+	defer closeBase()
+	provider, closeProvider := cfg.OpenRegion(base)
 	defer closeProvider()
-	source, err := vision.OpenImage(path, provider)
+	a := app{theme: ui.DarkTheme(), cfg: settings.Base()}
+	a.home = true
+	a.ocr, a.regionOCR = base, provider
+	source, err := vision.OpenImage(path, a.regionProvider())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,9 +194,6 @@ func TestRegionModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := app{theme: ui.DarkTheme(), cfg: settings.Base()}
-	a.home = true
-	a.ocr = provider
 	r := &regionReader{engine: engine, bitmap: ui.NewBitmap(img)}
 	r.viewport.Frame = img.Bounds().Size()
 	r.viewport.Active = img.Bounds()
@@ -205,6 +207,9 @@ func TestRegionModel(t *testing.T) {
 	for r.pending != nil && time.Now().Before(end) {
 		time.Sleep(time.Millisecond * 20)
 		tt.Frame()
+	}
+	if provider.Name() != "PP-OCRv5" {
+		t.Fatal("unexpected interactive backend", provider.Name())
 	}
 	if !strings.Contains(r.text, "设备设置") || !strings.Contains(r.text, "README.md") {
 		t.Fatal("unexpected recognition", r.problem, r.text)

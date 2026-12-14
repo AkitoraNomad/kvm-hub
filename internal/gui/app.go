@@ -448,6 +448,7 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration, lau
 	a.images = launch.Images
 	if !a.timed {
 		a.ocr = launch.Provider
+		a.regionOCR = launch.RegionProvider
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup

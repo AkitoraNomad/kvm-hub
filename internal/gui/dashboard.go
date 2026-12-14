@@ -15,8 +15,8 @@ import (
 
 // Launch options are session-scoped. Granting access never changes persisted settings.
 type Launch struct {
-	Desktop, MCP, Images bool
-	Provider             vision.PerceptionProvider
+	Desktop, MCP, Images     bool
+	Provider, RegionProvider vision.PerceptionProvider
 }
 type dashboard struct {
 	detail         *mcp.Event
@@ -24,7 +24,7 @@ type dashboard struct {
 	controlEnabled bool
 	past           mcp.Metrics
 	home, images   bool
-	ocr            vision.PerceptionProvider
+	ocr, regionOCR vision.PerceptionProvider
 	gateway        *mcp.Gateway
 	listener       *mcp.Listener
 	previous       uint64

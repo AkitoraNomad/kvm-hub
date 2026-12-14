@@ -47,6 +47,9 @@ func main() {
 		backend, closeProvider := provider.Open()
 		defer closeProvider()
 		launch.Provider = backend
+		region, closeRegion := provider.OpenRegion(backend)
+		defer closeRegion()
+		launch.RegionProvider = region
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

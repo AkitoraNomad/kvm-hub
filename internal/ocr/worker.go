@@ -38,12 +38,13 @@ func (c *Config) Open() (vision.PerceptionProvider, func()) {
 // A worker is lazy and lives across observations. Calls are serialized, so a
 // timeout must discard the entire pipe before a new request can be sent.
 type worker struct {
-	path   string
-	mu     sync.Mutex
-	closed bool
-	cmd    *exec.Cmd
-	in     io.WriteCloser
-	out    *bufio.Scanner
+	path      string
+	args, env []string
+	mu        sync.Mutex
+	closed    bool
+	cmd       *exec.Cmd
+	in        io.WriteCloser
+	out       *bufio.Scanner
 }
 
 func (w *worker) Name() string { return "worker/" + filepath.Base(w.path) }
@@ -63,7 +64,10 @@ func (w *worker) stop() {
 	w.cmd, w.in, w.out = nil, nil, nil
 }
 func (w *worker) start() error {
-	cmd := exec.Command(w.path)
+	cmd := exec.Command(w.path, w.args...)
+	if len(w.env) != 0 {
+		cmd.Env = append(os.Environ(), w.env...)
+	}
 	cmd.Stderr = os.Stderr
 	in, e := cmd.StdinPipe()
 	if e != nil {
