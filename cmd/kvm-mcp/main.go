@@ -37,6 +37,8 @@ func run(ctx context.Context) error {
 	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle serial device)")
 	images := flag.Bool("allow-images", false, "enable explicit screenshot requests")
 	desktop := flag.Bool("desktop-keys", false, "allow launcher, IDE shortcuts and Enter (can execute commands, requires -input control)")
+	edit := flag.Bool("edit-keys", false, "allow BACKSPACE, DELETE and CTRL Z (requires -input control)")
+	enter := flag.Bool("enter-key", false, "allow ENTER, which can submit commands (requires -input control)")
 	ide := flag.Bool("ide-keys", false, "allow CTRL B and CTRL ALT B (requires -input control)")
 	flag.StringVar(&cfg.Area, "active", "", "active capture x,y,width,height")
 	flag.Parse()
@@ -48,6 +50,9 @@ func run(ctx context.Context) error {
 	}
 	if *ide && *input != "control" {
 		return fmt.Errorf("-ide-keys requires -input control")
+	}
+	if (*edit || *enter) && *input != "control" {
+		return fmt.Errorf("-edit-keys and -enter-key require -input control")
 	}
 	if *relay {
 		if flag.NFlag() != 1 {
@@ -101,7 +106,7 @@ func run(ctx context.Context) error {
 			time.Sleep(15 * time.Millisecond)
 		}
 	}
-	opts := mcp.Options{Images: *images, DesktopKeys: *desktop, IDEKeys: *ide}
+	opts := mcp.Options{Images: *images, DesktopKeys: *desktop, IDEKeys: *ide, EditKeys: *edit, EnterKey: *enter}
 	if *input != "off" {
 		if !v.Status().Online {
 			return fmt.Errorf("input needs a live video stream; check device ownership or use -connect with an active GUI service")

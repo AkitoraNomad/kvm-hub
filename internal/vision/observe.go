@@ -588,3 +588,34 @@ func (v *Engine) Claim(id string) (Sample, Observation, error) {
 	v.claimed = true
 	return v.last.sample, v.last.obs, nil
 }
+
+// Probe recognizes an already detached region without publishing a new
+// observation, changing the OCR cache or granting an input token.
+func (v *Engine) Probe(ctx context.Context, s Sample, r image.Rectangle) ([]Element, error) {
+	if r.Empty() || !r.In(s.Active) || !r.In(s.Gray.Bounds()) {
+		return nil, errors.New("invalid probe area")
+	}
+	select {
+	case v.ocr <- struct{}{}:
+		defer func() { <-v.ocr }()
+	default:
+		return nil, errors.New("OCR busy")
+	}
+	items, err := v.provider.Recognize(ctx, s.Gray, r)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if st := v.Status(); !st.Online || st.Generation != s.Gen {
+		return nil, errors.New("stream changed during probe")
+	}
+	var result []Element
+	for _, el := range items[:min(256, len(items))] {
+		if b := el.Bounds.Rect(); !b.Empty() && b.In(r) {
+			result = append(result, el)
+		}
+	}
+	return result, nil
+}

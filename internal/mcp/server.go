@@ -19,6 +19,8 @@ type Options struct {
 	CallDetails bool // retain bounded local previews for the dashboard only
 	DesktopKeys bool
 	IDEKeys     bool
+	EditKeys    bool
+	EnterKey    bool
 	Images      bool
 	Input       backend.Actions
 	MoveOnly    bool
@@ -71,6 +73,8 @@ func (g *Gateway) Run(ctx context.Context, t sdk.Transport) error {
 }
 
 type Status struct {
+	EditKeys    bool          `json:"edit_keys,omitempty"`
+	EnterKey    bool          `json:"enter_key,omitempty"`
 	IDEKeys     bool          `json:"ide_keys,omitempty"`
 	DesktopKeys bool          `json:"desktop_keys,omitempty"`
 	Video       vision.Status `json:"video"`
@@ -86,6 +90,8 @@ func (g *Gateway) status() Status {
 		s.Input = "control"
 		s.DesktopKeys = g.options.DesktopKeys && !g.options.MoveOnly
 		s.IDEKeys = g.options.IDEKeys && !g.options.MoveOnly
+		s.EditKeys = g.options.EditKeys && !g.options.MoveOnly
+		s.EnterKey = (g.options.EnterKey || g.options.DesktopKeys) && !g.options.MoveOnly
 		if g.options.MoveOnly {
 			s.Input = "move"
 		}
@@ -143,7 +149,7 @@ func New(v *vision.Engine, options Options) *Gateway {
 		}
 		return vision.Find(o, a.Query)
 	})
-	tool(g, "kvm_wait_change", "Wait for a luma change. For delayed editor redraws use the pre-action observation frame_id, editor roi, stable_ms and min_ratio. Re-read after settling. Timeout is a normal result.", true, func(ctx context.Context, a wait) (vision.Change, error) {
+	tool(g, "kvm_wait_change", "For known content prefer kvm_wait_symbol or kvm_wait_for. For redraws try the pre-action frame_id, editor roi, stable_ms 350 and min_ratio 0.001. Re-read after settling. Timeout is a normal result.", true, func(ctx context.Context, a wait) (vision.Change, error) {
 		if a.Timeout == 0 {
 			a.Timeout = 2000
 		}

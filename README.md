@@ -85,7 +85,9 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 按[本地识别指南](VISION.md)安装模型和依赖后，直接运行 `./bin/kvm-hub` 即可在区域 OCR 中使用 PP-OCRv5。结果栏底部显示实际后端。默认在 CPU 上按需识别，使用 NPU 可运行 `KVM_OCR_DEVICE=NPU ./bin/kvm-hub`。未安装模型时使用系统 Tesseract。通过 `-connect` 接入时，MCP 与区域 OCR 共用模型，各自保留独立的观察记录。独立 MCP 可指定 `-ocr-worker ./scripts/ppocr_worker.py`。
 
-在控制台勾选「允许键鼠」后可额外授权「IDE 跳转键」。使用 [`kvm_code` 和 `kvm_wait_symbol`](MCP.md#java-声明和跳转验证) 可只读提取可见 Java 类型、方法签名、导入和字段，或核对跳转后新出现的声明。这两个读取工具无需开启键鼠或截图权限。
+在控制台勾选「允许键鼠」后可独立授权「IDE 跳转键」「编辑键」和「允许 Enter」。编辑键支持退格、删除和撤销，Enter 可能执行命令，均默认关闭。输入文本前确认焦点及英文输入状态。使用 [`kvm_code` 和 `kvm_wait_symbol`](MCP.md#java-声明和跳转验证) 可只读提取可见 Java 类型、方法签名、导入和字段，或核对跳转后新出现的声明。这两个读取工具无需开启键鼠或截图权限。
+
+连续导航时保持 MCP 长连接。已知位置的移动、原生滚动、Esc 和 `kvm_hover_scan` 可用纯差分观察，已有后续条件验证的单次动作可传 `skip_wait:true`。见[减少交互等待](MCP.md#减少交互等待)。
 
 「最近调用」中每条记录都可点击「详情」查看参数和返回值，也可复制单栏或清空列表。详见[保留范围与隐私说明](MCP.md#设备授权与接管)。
 

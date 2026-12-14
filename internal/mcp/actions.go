@@ -3,10 +3,12 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"kvm-hub/internal/backend"
 	"kvm-hub/internal/vision"
@@ -32,6 +34,7 @@ func (g *Gateway) cancelInput(close bool) {
 }
 
 type target struct {
+	SkipWait  bool   `json:"skip_wait,omitempty" jsonschema:"Return after device acknowledgement. No visual evidence. Verify with a subsequent observation or condition wait."`
 	FrameID   string `json:"frame_id" jsonschema:"Latest observation frame_id, consumed once. Revisions cannot authorize input."`
 	ElementID string `json:"element_id,omitempty" jsonschema:"OCR element. Supply this OR point."`
 	Point     []int  `json:"point,omitempty" jsonschema:"[x,y] inside observed ROI in capture pixels"`
@@ -41,23 +44,27 @@ type drag struct {
 	End []int `json:"end" jsonschema:"Destination [x,y] within observed ROI"`
 }
 type scroll struct {
+	IMERisk bool `json:"allow_ime_switch,omitempty" jsonschema:"Required for shift_wheel. Only set if a Shift tap changing the input language is acceptable."`
 	target
 	Vertical   int  `json:"vertical,omitempty" jsonschema:"-10 to 10 steps, positive is up. Defaults to zero."`
 	Horizontal int  `json:"horizontal,omitempty" jsonschema:"-10 to 10 steps, positive is right. Defaults to zero."`
-	ShiftWheel bool `json:"shift_wheel,omitempty" jsonschema:"For horizontal-only requests, explicitly use Shift plus vertical wheel instead of native pan. Application dependent."`
+	ShiftWheel bool `json:"shift_wheel,omitempty" jsonschema:"For horizontal-only requests, Shift plus vertical wheel may switch the IME. Prefer HOME or END in editors. Requires allow_ime_switch."`
 }
 type textInput struct {
-	FrameID string `json:"frame_id"`
-	Text    string `json:"text" jsonschema:"1 to 96 printable US ASCII characters without line breaks"`
+	JavaUnicode bool   `json:"java_unicode,omitempty" jsonschema:"Opt in only inside Java string literals: type printable non-ASCII BMP characters as literal backslash-u escapes. No direct Unicode injection."`
+	SkipWait    bool   `json:"skip_wait,omitempty" jsonschema:"Skip visual evidence only when you will verify the result separately."`
+	FrameID     string `json:"frame_id"`
+	Text        string `json:"text" jsonschema:"1 to 192 printable US keyboard taps after optional Java escaping. Confirm English input first."`
 }
 type combo struct {
-	FrameID string `json:"frame_id"`
-	Keys    string `json:"keys" jsonschema:"An allowed chord from the tool description"`
+	SkipWait bool   `json:"skip_wait,omitempty" jsonschema:"Skip visual evidence for a separate observation or condition wait."`
+	FrameID  string `json:"frame_id"`
+	Keys     string `json:"keys" jsonschema:"An allowed chord from the tool description"`
 }
 type response struct {
-	Acknowledged bool          `json:"acknowledged"`
-	Evidence     vision.Change `json:"evidence"`
-	Outcome      string        `json:"outcome"`
+	Acknowledged bool           `json:"acknowledged"`
+	Evidence     *vision.Change `json:"evidence,omitempty"`
+	Outcome      string         `json:"outcome"`
 }
 
 func (g *Gateway) addActions() {
@@ -65,8 +72,9 @@ func (g *Gateway) addActions() {
 		g.cancelInput(false)
 		return map[string]bool{"release_requested": true}, nil
 	})
+	g.addHoverScan()
 	for _, kind := range []string{"move", "click", "double_click", "right_click"} {
-		tool(g, "kvm_"+kind, "Perform "+kind+" at a freshly observed target. For delayed loads use kvm_wait_change with the original frame_id and stable_ms. Always re-observe to confirm.", false, func(ctx context.Context, t target) (response, error) {
+		tool(g, "kvm_"+kind, "Perform "+kind+" at a freshly observed target. For known text or symbols prefer kvm_wait_for or kvm_wait_symbol. Always re-observe to confirm.", false, func(ctx context.Context, t target) (response, error) {
 			return g.act(ctx, t, backend.Action{Kind: kind})
 		})
 		if g.options.MoveOnly {
@@ -79,27 +87,32 @@ func (g *Gateway) addActions() {
 		}
 		return g.act(ctx, d.target, backend.Action{Kind: "drag", End: image.Pt(d.End[0], d.End[1])})
 	})
-	tool(g, "kvm_scroll", "Scroll at an observed position. Supply at least one nonzero axis. Native pan by default. Re-observe to verify motion; never auto-retry.", false, func(ctx context.Context, s scroll) (response, error) {
+	tool(g, "kvm_scroll", "Scroll over blank space in the intended pane to avoid hover popups. Supply a nonzero axis. Native scroll accepts a fresh diff. Verify motion and never auto-retry.", false, func(ctx context.Context, s scroll) (response, error) {
+		if s.ShiftWheel && !s.IMERisk {
+			return response{}, errors.New("shift_wheel can toggle the IME; use native scroll or HOME/END unless allow_ime_switch is explicitly set")
+		}
 		a := backend.Action{Kind: "scroll", Horizontal: s.Horizontal, Vertical: s.Vertical, ShiftWheel: s.ShiftWheel}
 		if err := a.ValidateScroll(); err != nil {
 			return response{}, err
 		}
 		return g.act(ctx, s.target, a)
 	})
-	tool(g, "kvm_type_text", "Type printable text via US physical keys at the current focus. Does not submit.", false, func(ctx context.Context, a textInput) (response, error) {
-		if len(a.Text) < 1 || len(a.Text) > 96 || strings.ContainsAny(a.Text, "\r\n\t") {
-			return response{}, errors.New("expected 1..96 printable US ASCII characters")
+	tool(g, "kvm_type_text", "Confirm English US input and editor focus before typing, especially after Shift. Do not type into an active IME. Does not submit. Verify the text afterwards.", false, func(ctx context.Context, a textInput) (response, error) {
+		text, err := a.taps()
+		if err != nil {
+			return response{}, err
 		}
-		for i := 0; i < len(a.Text); i++ {
-			if a.Text[i] < 32 || a.Text[i] > 126 {
-				return response{}, errors.New("unsupported US keyboard input")
-			}
-		}
-		return g.act(ctx, target{FrameID: a.FrameID}, backend.Action{Kind: "type", Text: a.Text})
+		return g.act(ctx, target{FrameID: a.FrameID, SkipWait: a.SkipWait}, backend.Action{Kind: "type", Text: text})
 	})
 	desc := "TAB, SHIFT TAB, ESC, CTRL A, arrows, HOME, END, PAGEUP, PAGEDOWN."
 	if g.options.IDEKeys {
 		desc += " Also CTRL B, CTRL ALT B. Verify editor focus and keymap first."
+	}
+	if g.options.EditKeys {
+		desc += " Also BACKSPACE, DELETE, CTRL Z. Verify focus and selection."
+	}
+	if g.options.EnterKey && !g.options.DesktopKeys {
+		desc += " Also ENTER. Can submit commands; verify focus."
 	}
 	if g.options.DesktopKeys {
 		desc += " Also ENTER, ALT F2, ALT F12, CTRL SHIFT N, CTRL SHIFT A, CTRL F. Verify focus before submitting."
@@ -112,16 +125,46 @@ func (g *Gateway) addActions() {
 			if !g.options.IDEKeys {
 				return response{}, errors.New("requires explicit IDE key permission")
 			}
-		case "ENTER", "ALT F2", "ALT F12", "CTRL SHIFT N", "CTRL SHIFT A", "CTRL F":
+		case "BACKSPACE", "DELETE", "CTRL Z":
+			if !g.options.EditKeys {
+				return response{}, errors.New("requires explicit edit key permission")
+			}
+		case "ENTER":
+			if !g.options.EnterKey && !g.options.DesktopKeys {
+				return response{}, errors.New("requires explicit desktop key permission or separate Enter permission")
+			}
+		case "ALT F2", "ALT F12", "CTRL SHIFT N", "CTRL SHIFT A", "CTRL F":
 			if !g.options.DesktopKeys {
 				return response{}, errors.New("requires explicit desktop key permission")
 			}
 		default:
 			return response{}, errors.New("not an allowed navigation chord")
 		}
-		return g.act(ctx, target{FrameID: a.FrameID}, backend.Action{Kind: "key", Keys: keys})
+		return g.act(ctx, target{FrameID: a.FrameID, SkipWait: a.SkipWait}, backend.Action{Kind: "key", Keys: keys})
 	})
 }
+
+func (a textInput) taps() (string, error) {
+	if a.Text == "" || len(a.Text) > backend.MaxText {
+		return "", errors.New("expected 1..192 US keyboard taps")
+	}
+	var b strings.Builder
+	for _, r := range a.Text {
+		switch {
+		case r >= 32 && r <= 126:
+			b.WriteByte(byte(r))
+		case a.JavaUnicode && r > 127 && r <= 0xffff && r != unicode.ReplacementChar && unicode.IsPrint(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			return "", errors.New("use printable US ASCII or opt into java_unicode for printable BMP text inside a Java string")
+		}
+		if b.Len() > backend.MaxText {
+			return "", errors.New("escaped text exceeds 192 keyboard taps")
+		}
+	}
+	return b.String(), nil
+}
+
 func point(o vision.Observation, t target) (image.Point, image.Rectangle, error) {
 	if t.ElementID != "" && t.Point == nil {
 		for _, el := range o.Elements {
@@ -138,31 +181,58 @@ func point(o vision.Observation, t target) (image.Point, image.Rectangle, error)
 	return image.Point{}, image.Rectangle{}, errors.New("expected a confident element or a point within the latest observation")
 }
 
-func (g *Gateway) act(parent context.Context, t target, a backend.Action) (response, error) {
-	var res response
-	s := g.options.Input
+// An entire scan shares this cancellation slot with ordinary actions.
+func (g *Gateway) begin(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc, error) {
 	c := &g.control
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if parent.Err() != nil || c.closed || c.cancel != nil || time.Since(c.last) < 150*time.Millisecond {
-		c.mu.Unlock()
-		return res, errors.New("control unavailable or rate limited")
+		return nil, nil, errors.New("control unavailable or rate limited")
 	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	c.cancel = cancel
 	c.last = time.Now()
-	c.mu.Unlock()
-	defer func() {
+	return ctx, func() {
 		cancel()
 		c.mu.Lock()
 		c.cancel = nil
 		c.mu.Unlock()
-	}()
+	}, nil
+}
+
+func diffNavigation(a backend.Action) bool {
+	return a.Kind == "move" || a.Kind == "scroll" && !a.ShiftWheel || a.Kind == "key" && a.Keys == "ESC"
+}
+
+// A caret is a thin, densely changed vertical stroke. Never relax the
+// check for pointer targets, text, editing, submission or arbitrary keys.
+func caretBlink(change vision.Change, a backend.Action, area image.Rectangle) bool {
+	if a.Kind != "key" {
+		return false
+	}
+	switch a.Keys {
+	case "ESC", "HOME", "END", "UP", "DOWN", "LEFT", "RIGHT", "PAGEUP", "PAGEDOWN", "CTRL B", "CTRL ALT B":
+	default:
+		return false
+	}
+	r := change.Bounds.Rect()
+	changed := int(change.Ratio*float64(area.Dx()*area.Dy()) + 0.5)
+	return change.Ratio < 0.0003 && r.Dx() >= 1 && r.Dx() <= 2 && r.Dy() >= 8 && r.Dy() <= 40 && changed == r.Dx()*r.Dy()
+}
+
+func (g *Gateway) act(parent context.Context, t target, a backend.Action) (response, error) {
+	var res response
+	ctx, finish, err := g.begin(parent, 3*time.Second)
+	if err != nil {
+		return res, err
+	}
+	defer finish()
 	base, o, e := g.engine.Claim(t.FrameID)
 	if e != nil {
 		return res, e
 	}
-	if o.Mode == "diff" && (!g.options.DesktopKeys || g.options.MoveOnly) {
-		return res, errors.New("diff alone cannot authorize input without desktop key permission")
+	if o.Mode == "diff" && !diffNavigation(a) && (!g.options.DesktopKeys || g.options.MoveOnly) {
+		return res, errors.New("diff allows only move, native scroll and ESC without desktop key permission")
 	}
 	r := o.Active.Rect()
 	if a.Kind != "type" && a.Kind != "key" {
@@ -182,18 +252,26 @@ func (g *Gateway) act(parent context.Context, t target, a backend.Action) (respo
 	if e != nil {
 		return res, e
 	}
-	if current.Gen != base.Gen || current.Gray.Bounds() != base.Gray.Bounds() || current.Active != base.Active || vision.Compare(base, current, r).Changed || vision.Compare(base, current, current.Active).Ratio > 0.02 {
+	if !sameStream(base, current) {
 		return res, errors.New("target or screen changed, observe again")
 	}
-	a.Stamp = current.Stamp()
-	a.CheckedAt = current.At
-	a.Size = current.Gray.Bounds().Size()
-	a.Active = current.Active
-	if err := s.Perform(ctx, a); err != nil {
+	delta := vision.Compare(base, current, r)
+	if delta.Changed && !caretBlink(delta, a, r) {
+		return res, errors.New("target or screen changed, observe again")
+	}
+	if r != current.Active && vision.Compare(base, current, current.Active).Ratio > 0.02 {
+		return res, errors.New("target or screen changed, observe again")
+	}
+	if err := g.perform(ctx, current, a); err != nil {
 		return res, err
 	}
 	res.Acknowledged = true
-	res.Evidence, e = g.engine.Wait(ctx, current, nil, 450*time.Millisecond)
+	if t.SkipWait {
+		res.Outcome = "not_checked"
+		return res, nil
+	}
+	evidence, e := g.engine.Wait(ctx, current, nil, 450*time.Millisecond)
+	res.Evidence = &evidence
 	switch {
 	case e != nil:
 		res.Outcome = "unknown"
@@ -203,4 +281,16 @@ func (g *Gateway) act(parent context.Context, t target, a backend.Action) (respo
 		res.Outcome = "no_visible_change"
 	}
 	return res, nil
+}
+
+func sameStream(a, b vision.Sample) bool {
+	return a.Gen == b.Gen && a.Gray.Bounds() == b.Gray.Bounds() && a.Active == b.Active
+}
+
+func (g *Gateway) perform(ctx context.Context, current vision.Sample, a backend.Action) error {
+	a.Stamp = current.Stamp()
+	a.CheckedAt = current.At
+	a.Size = current.Gray.Bounds().Size()
+	a.Active = current.Active
+	return g.options.Input.Perform(ctx, a)
 }

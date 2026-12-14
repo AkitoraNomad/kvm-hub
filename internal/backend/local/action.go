@@ -18,7 +18,7 @@ import (
 // serial transactions, but never requires a round trip per key or step.
 func commands(a backend.Action) ([]string, error) {
 	if a.Kind == "type" {
-		if len(a.Text) == 0 || len(a.Text) > 96 || strings.ContainsAny(a.Text, "\r\n\t") {
+		if len(a.Text) == 0 || len(a.Text) > backend.MaxText || strings.ContainsAny(a.Text, "\r\n\t") {
 			return nil, errors.New("invalid typed text")
 		}
 		return hid.ASCII(a.Text)

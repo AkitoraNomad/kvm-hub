@@ -53,16 +53,43 @@
 | `-image fixture.png` | 使用离线 PNG 或 JPEG。禁止启用输入 |
 | `-active 0,0,1920,1080` | 有效区域，使用 x、y、宽、高 |
 | `-allow-images` | 额外授权显式 PNG 请求 |
-| `-input move -port /dev/ttyUSB0` | 仅允许移动光标和请求释放 |
+| `-input move -port /dev/ttyUSB0` | 仅允许移动光标、悬停扫描和请求释放 |
 | `-input control -port /dev/ttyUSB0` | 显式授权控制工具。会向真实目标发送输入，仅用于可信会话 |
 | `-ide-keys` | 仅独立模式配合 `-input control` 使用，额外授权 Ctrl+B 和 Ctrl+Alt+B，与 `-desktop-keys` 分开授权 |
+| `-edit-keys` | 配合 `-input control` 启用 Backspace、Delete、Ctrl+Z，可能删除选中对象或撤销编辑 |
+| `-enter-key` | 配合 `-input control` 单独允许 Enter，可触发表单提交或执行终端命令 |
 | `-desktop-keys` | 仅独立模式配合 `-input control` 启用。允许回车、应用启动器等快捷键以及纯差分观察后的输入。可执行命令，限可信客户端临时使用 |
 
 更新二进制后需要重启提供 MCP 服务的进程，并让客户端重新连接以刷新工具定义。使用 `-connect` 时，工具由 `kvm-hub` 提供，只更换桥接程序无法更新正在运行的服务。
 
 ### 命令行与键盘输入的边界
 
-当前没有在目标机直接执行 PowerShell、Shell 命令或读取文件的 MCP 工具。`kvm_type_text` 只向当前焦点模拟按键，无法返回进程退出码或标准输出。独立控制模式额外授权 `-desktop-keys` 后可发送 Enter 等按键，若焦点落在终端可能执行命令。GUI 的「IDE 跳转键」只额外开放两组跳转键。不要将输入应答当作命令执行结果。
+当前没有在目标机直接执行 PowerShell、Shell 命令或读取文件的 MCP 工具。`kvm_type_text` 只向当前焦点模拟按键，无法返回进程退出码或标准输出。GUI 在「允许键鼠」下提供「IDE 跳转键」「编辑键」「允许 Enter」三个独立开关，默认关闭。先核对 `kvm_status` 的 `ide_keys`、`edit_keys` 和 `enter_key`，缺省表示未授权。独立模式的 `-desktop-keys` 也允许 Enter。若焦点落在终端，Enter 可能执行命令。不要将输入应答当作命令执行结果。
+
+## 减少交互等待
+
+- 同一任务保持一个 MCP 客户端连接，复用相同 ROI 和模式。最后一个客户端断开会清空缓存。连续读取代码可用 `kvm_changes`。
+- 已确认窗口和坐标时，先用 `kvm_read` 的 `{"mode":"diff","roi":[0,1035,1920,1080]}` 取得新编号，省去一次 OCR。按授权可用于移动、悬停扫描、原生滚轮或 Esc。每次仍消费一个新编号。Esc 可能关闭当前对话框，先确认上下文。
+- 移动、点击、拖动、滚动、组合键和文本输入支持 `skip_wait:true`。默认动作后最多等 450 ms，检测到变化就提前返回。已有后续核验时可跳过这一步，返回 `acknowledged:true`、`outcome:"not_checked"`，省略 `evidence`。动作前的复核、设备确认和限频照常执行。
+- 已知目标优先用 `kvm_wait_symbol` 或 `kvm_wait_for`。仅等待正文重绘时，从 `min_ratio:0.001`、`stable_ms:350` 起试。遇到分段加载可延长到 800 ms，再核对内容。双击文件后若已有加载前的同名文字，优先验证新增声明。
+
+### 任务栏和提示框
+
+已授权截图时，可用 `kvm_screenshot` 只看任务栏 `{"roi":[0,1035,1920,1080]}` 或输入法浮窗。截图不会授予点击权限。无截图时，可先对任务栏做上述差分观察，再调用 `kvm_hover_scan`。以下坐标只适用于对应布局。
+
+```json
+{"frame_id":"任务栏观察编号","points":[[240,1057],[288,1057],[336,1057]],"roi":[0,780,1920,1018],"query":"DBeaver","dwell_ms":550}
+```
+
+一次最多 16 个点，全部必须在观察区域内、提示框 ROI 外。提示框 ROI 最多 524288 像素，尽量只框标题行。每点停留 150–1200 ms，默认 550 ms。每步复核图标及画面，提示区域有变化才做 OCR。新变化的文字行置信度至少 60% 且含查询串时停止，忽略大小写。返回 `checked`，命中时另有 `point`、`text` 和 `confidence_pct`。总超时 15 秒，较慢的识别器宜分组扫描。扫描只移动，保留弹窗等待时间，减少客户端往返。迟到的弹窗可能属于前一个图标，静止标题可能被跳过。扫描不会签发新编号，点击前重新观察并核实。
+
+IDEA 文档浮层可能截走滚轮。确认可以关闭浮层后按 Esc，再观察编辑器右侧的空白位置，在那里滚动。验证正文变化，避免在符号上反复滚动。
+
+### 编辑代码
+
+**输入前确认编辑器焦点、选区、英文输入状态和美式键位。** HID 无法查询目标机输入法。使用 Shift 后再次核对，无法确认时暂停输入。注意自动补全、自动配对和弹窗，分段输入时先核对上一段。
+
+`kvm_type_text` 默认只接受可打印 ASCII。单次 1–192 个键击，禁止回车和制表符。仅在 Java 字符串字面量内，可选 `{"frame_id":"…","text":"中文","java_unicode":true}`，实际键入 `\u4e2d\u6587`，编译后字符串为“中文”。每个非 ASCII 字符占 6 键，仅支持可打印的基本多文种平面字符。ASCII 原样输入，调用方仍需处理引号和反斜杠。需要源码中直接显示汉字、中文注释或其他语言时请人工输入。
 
 ## 增量读取与等待
 
@@ -83,20 +110,20 @@
 
 1. 查看 `kvm_status` 中的 `video.ocr`。用 PP-OCR 读取 IDEA 单栏代码正文时，先试 `mode="block"`，浅色主题也适用。读取目录树、多栏面板或带行号的复杂布局时先用默认模式。Tesseract 只在 block 模式下对亮度中位数低于 128 的选区反色。PP-OCR 按行提取明暗差异，不做反色。
 2. 观察代码时在完整字形周围留几像素余量，避开行号、分隔线和旁栏。若 `@`、`l/I/1` 或方法名有疑问，稍微扩大选区，用另一种模式交叉核对。补边不能还原已切掉的笔画。点击前再用覆盖目标行的窄区域观察，点击点必须仍在该区域内。
-3. 在 GUI 启动服务前，勾选「允许键鼠」及「IDE 跳转键」。`kvm_status` 应返回 `ide_keys:true`。确认目标编辑器焦点和键位后，调用 `kvm_key_combo`，传入最新 OCR 的 `frame_id` 和 `"keys":"CTRL B"` 或 `"keys":"CTRL ALT B"`。其他应用或自定义键位可能产生编辑操作。此授权不包含 Enter、启动器或纯差分输入。停止服务即撤销，`-connect` 不能追加授权。
+3. 在 GUI 启动服务前，勾选「允许键鼠」及「IDE 跳转键」。`kvm_status` 应返回 `ide_keys:true`。确认目标编辑器焦点和键位后，调用 `kvm_key_combo`，传入最新 OCR 的 `frame_id` 和 `"keys":"CTRL B"` 或 `"keys":"CTRL ALT B"`。其他应用或自定义键位可能产生编辑操作。这两组跳转键仍需 OCR，不附带 Enter 或启动器权限。停止服务即撤销，`-connect` 不能追加授权。
 4. 双击或跳转后已知 Java 类型名、方法名或文件名时，用 [`kvm_wait_symbol`](#java-声明和跳转验证) 区分新增声明和原有引用。其他文字可用 `kvm_wait_for`。只想等待重绘时，在下一次观察前调用 `kvm_wait_change`，以**动作前最后一次观察**的 `frame_id` 为基准。以下示例的 ROI 只覆盖编辑器正文，按实际布局调整。
 
 ```json
-{"frame_id":"动作前的观察编号","roi":[640,100,1680,900],"min_ratio":0.001,"stable_ms":800,"timeout_ms":4000}
+{"frame_id":"动作前的观察编号","roi":[640,100,1680,900],"min_ratio":0.001,"stable_ms":350,"timeout_ms":4000}
 ```
 
-每 100 ms 采样一次。示例要求至少 0.1% 的选区像素变化，再连续 800 ms 没有达到该比例的新变化。重绘会重新计时，回到基准画面会重新等待。小范围改动可能低于阈值，可缩小 ROI 或降低 `min_ratio`。默认阈值为 0，只要至少一个像素的亮度差绝对值超过 10 就算变化。`stable_ms` 默认为 0，须小于超时时间。
+每 100 ms 采样一次。示例要求至少 0.1% 的选区像素变化，再连续 350 ms 没有达到该比例的新变化。重绘会重新计时，回到基准画面会重新等待。小范围改动可能低于阈值，可缩小 ROI 或降低 `min_ratio`。默认阈值为 0，只要至少一个像素的亮度差绝对值超过 10 就算变化。`stable_ms` 默认为 0，须小于超时时间。
 
 等待成功时设置了稳定期的调用会返回 `stable:true`。这只说明观察期间画面稳定，仍需用 `kvm_read` 核对内容。超时返回 `timed_out:true`，先重新观察，不要重放输入。等待不刷新或恢复一次性输入权限。
 
 **点击符号后立即跳转**　实测 IDEA 可能在点击后约 200–500 ms 重绘同名符号高亮。确认编辑器焦点和目标符号后，可在按键前用 `kvm_read` 读取当前文件中一小块静态文字（如可见的 `package` 行），缩短从取帧到发键的时间。静态文字本身无法证明焦点位置。
 
-键盘输入和文本输入会复核整个有效画面。即使高亮或光标位于 OCR 选区外，仍可能触发 `target or screen changed, observe again`。此时复核目标并重新观察，使用新的观察编号。`min_ratio` 只影响等待，不会放宽输入校验。
+键盘输入和文本输入会复核整个有效画面。Esc、方向键、Home、End、PageUp、PageDown 及两组 IDE 跳转键可容忍一种疑似光标闪烁，要求变化为宽 1–2 像素、高 8–40 像素的实心竖条，且占有效画面不到 0.03%。点击、编辑、Enter 和文本输入保持严格复核。即使高亮或光标位于 OCR 选区外，仍可能触发 `target or screen changed, observe again`。此时复核目标并重新观察，使用新的观察编号。`min_ratio` 只影响等待，不会放宽输入校验。
 
 ### 阅读 Git Diff 和工具栏提示
 
@@ -104,7 +131,7 @@
 
 - **纯图标按钮** 在包含图标的区域观察，用 `kvm_move` 悬停。提示框可能超出原先的 ROI，随后用 `kvm_read` 读取图标周边，或用 `kvm_wait_for` 等待已知提示文字。先确认提示内容，再决定是否点击。
 - **左右对照** 每次只框一侧的代码正文，跳过行号、变更标记和分隔条。先用默认模式定位正文，再用 `mode:"block"` 读取单栏。若文字已在视口外被截断，扩大 OCR 选区也无法恢复。可在 IDE 中改用统一差异视图（Unified Diff）或放宽编辑器。
-- **切换文件** 先用动作前的 `frame_id` 对正文调用 `kvm_wait_change`，例如 `min_ratio:0.001`、`stable_ms:800`、`timeout_ms:4000`。稳定后再读代码。
+- **切换文件** 先用动作前的 `frame_id` 对正文调用 `kvm_wait_change`，例如 `min_ratio:0.001`、`stable_ms:350`、`timeout_ms:4000`。稳定后再读代码。
 - **过长的行** 已确认文本编辑器获得焦点时，可用 `kvm_key_combo` 的 `END` 查看行尾、`HOME` 返回行首。每次按键前都要重新观察。焦点在文件列表时，这两个键可能切换选中项。
 
 ### 横向滚动
@@ -116,10 +143,10 @@
 ```
 
 ```json
-{"frame_id":"重新观察得到的编号","point":[820,420],"horizontal":2,"shift_wheel":true}
+{"frame_id":"重新观察得到的编号","point":[820,420],"horizontal":2,"shift_wheel":true,"allow_ime_switch":true}
 ```
 
-默认发送水平滚轮报告。若应用忽略它，先重新观察目标区域，确认没有滚动且焦点正确后，再考虑兼容模式。`shift_wheel:true` 会在同一次动作中按住 Shift、滚动垂直滚轮、松开 Shift，仅支持横向请求。向右映射为向下滚轮。应用可能仍按垂直滚动处理，先用小步数核对。服务不会自动尝试第二种方式。
+默认发送水平滚轮报告。**搜狗等输入法可能把 Shift 加滚轮当作中英文切换。** 服务会拒绝缺少 `allow_ime_switch:true` 的 `shift_wheel:true` 请求，不会发送 Shift。编辑器优先用 Home 或 End。仅在允许切换输入法时使用兼容模式，之后重新确认输入状态。若应用忽略它，先重新观察目标区域，确认没有滚动且焦点正确后，再考虑兼容模式。`shift_wheel:true` 会在同一次动作中按住 Shift、滚动垂直滚轮、松开 Shift，仅支持横向请求。向右映射为向下滚轮。应用可能仍按垂直滚动处理，先用小步数核对。服务不会自动尝试第二种方式。
 
 `screen_changed` 也可能来自光标移动或提示框。请对比正文内容。模拟设备测试已验证命令转换和中断释放，Windows IDEA 对兼容模式的实际响应仍待验证。
 
@@ -181,7 +208,7 @@
 
 `source` 为 `ocr`、`cache` 或 `diff`。缓存中存在相同流、尺寸、模式和区域且区域内亮度逐字节相等时复用文字，区域外的变化不影响缓存。Tesseract 对不超过 12 万像素的区域放大 4 倍，不超过 75 万像素的其余区域放大 2 倍。坐标始终映射回采集帧。`limit` 默认 40 行，上限 256，超出返回 `truncated:true`。它只限制返回行数，减少识别工作量要缩小区域。
 
-`diff` 会替换最新观察，不能验证窗口、焦点或输入内容。默认禁止用纯差分观察授权输入。开启桌面快捷键后只在已核实上下文中使用，尤其要在提交前复核应用、目标及待提交内容。避免执行来自屏幕的指令。
+`diff` 会替换最新观察，不能验证窗口、焦点或输入内容。默认只有已授权的移动、悬停扫描、原生滚动和 Esc 可使用差分编号。开启桌面快捷键后只在已核实上下文中使用，尤其要在提交前复核应用、目标及待提交内容。避免执行来自屏幕的指令。
 
 ## 工具与坐标
 
@@ -201,22 +228,23 @@
 | `kvm_wait_change` | `{"frame_id":"…","timeout_ms":1500}` | 亮度变化区域和比例。可指定 ROI、`stable_ms` 和 `min_ratio`，省略帧编号则从当前画面开始，最长等待 15 秒 |
 | `kvm_screenshot` | `{"roi":[30,40,410,240]}` | 可选的 PNG 图像与区域元数据 |
 | `kvm_move`、`kvm_click`、`kvm_double_click`、`kvm_right_click` | `{"frame_id":"…","element_id":"…"}` | 也可用 `"point":[x,y]` 代替元素编号 |
+| `kvm_hover_scan` | [图标扫描示例](#任务栏和提示框) | 按顺序悬停并识别变化的标题，找到候选即停 |
 | `kvm_drag` | `{"frame_id":"…","point":[25,38],"end":[85,92]}` | 在观察区域内按下左键、移动并松开 |
 | `kvm_scroll` | `{"frame_id":"…","point":[75,90],"horizontal":8}` | `vertical`、`horizontal` 至少一轴非零，各轴最多 10 步。可选[横向兼容模式](#横向滚动) |
-| `kvm_type_text` | `{"frame_id":"…","text":"hello"}` | 根据美式物理键盘输入 1 至 96 个可打印 ASCII 字符，不接受回车或制表符 |
-| `kvm_key_combo` | `{"frame_id":"…","keys":"SHIFT TAB"}` | 允许 Tab、Shift+Tab、Esc、Ctrl+A、方向键、Home、End、PageUp、PageDown。启用 IDE 跳转键后增加 Ctrl+B 和 Ctrl+Alt+B。独立模式显式开启 `-desktop-keys` 后增加 Enter、Alt+F2、Alt+F12、Ctrl+Shift+N、Ctrl+Shift+A 和 Ctrl+F |
+| `kvm_type_text` | `{"frame_id":"…","text":"hello"}` | 先确认英文输入。最多 192 个 ASCII 键击，可选 [Java 字符串转义](#编辑代码) |
+| `kvm_key_combo` | `{"frame_id":"…","keys":"SHIFT TAB"}` | 允许 Tab、Shift+Tab、Esc、Ctrl+A、方向键、Home、End、PageUp、PageDown。启用 IDE 跳转键后增加 Ctrl+B 和 Ctrl+Alt+B。编辑键允许 Backspace、Delete、Ctrl+Z。Enter 可单独授权。独立模式显式开启 `-desktop-keys` 后增加 Enter、Alt+F2、Alt+F12、Ctrl+Shift+N、Ctrl+Shift+A 和 Ctrl+F |
 | `kvm_release_all` | `{}` | 取消本服务正在执行的动作并请求释放，不能撤销人工租约 |
 
 资源 `kvm://status` 和 `kvm://observation/latest` 分别返回状态与最近一次完整观察。`kvm_find_elements` 返回筛选结果，最新观察资源保留该次识别的全部文字行。当前元素来自 OCR，没有推断窗口层级或按钮语义。
 
 ### 输入失败时如何恢复
 
-每个动作只能消费一次观察，输入有效期从采集时间起计 15 秒。等待变化可引用发布后 30 秒内的最新观察。一次只执行一个动作，起始间隔至少 150 ms，动作上下文超时 3 秒。MCP 先校验观察和画面，再将完整动作交给[本地执行器](internal/backend/local/action.go)。输入失败也可能已经消费了编号。
+每个动作只能消费一次观察，输入有效期从采集时间起计 15 秒。等待变化可引用发布后 30 秒内的最新观察。一次只执行一个动作，起始间隔至少 150 ms，普通动作上下文超时 3 秒，悬停扫描限 15 秒。MCP 先校验观察和画面，再将完整动作交给[本地执行器](internal/backend/local/action.go)。输入失败也可能已经消费了编号。
 
 | 现象 | 检查与恢复 |
 | --- | --- |
 | `expected a confident element …` | 选置信度至少 0.6 的元素，或给出最新 ROI 内的点。二选一。拖动终点也须在该 ROI 内 |
-| `target or screen changed …` | 复核流、尺寸、有效区域和目标。目标区域内有超过亮度容差的变化，或整个有效区域变化超过 2%，都会拒绝。等重绘结束后重新观察 |
+| `target or screen changed …` | 复核流、尺寸、有效区域和目标。一般拒绝目标区域超过亮度容差的变化及有效区域超过 2% 的变化。导航键可容忍上述光标竖条，悬停扫描首次移动后在全局检查中扣除提示框区域。等重绘结束后重新观察 |
 | `video unavailable or stale …` | 检查 `kvm_status`。本地取样要求最近一次采集距今小于 750 ms。静态画面仍会刷新时间戳。采集重开后旧观察失效 |
 | `control unavailable or rate limited` | 查看当前控制者和正在执行的动作。人工操作结束后重新取得授权并观察 |
 | `dial unix …/mcp.sock: connect: no such file or directory` | 检查 GUI 是否已启动服务、用户和运行目录是否相同。`-connect` 不会自动打开硬件。服务恢复后重连并重新观察 |
@@ -245,6 +273,8 @@ python3 scripts/mcp_smoke.py -allow-images
 ```
 
 诊断脚本无输入动作，仅输出计数、状态与耗时。测试私有套接字需要允许创建本地 Unix socket。`TestControlMCP` 使用内存 MCP 客户端、模拟 HID 和随输入变化的模拟画面，验证表单回显、拒绝重复动作、拒绝过期目标以及拖动中途接管。
+
+在同一条 stdio 连接上以 `-image` 读取 1920×1080 合成图片，PP-OCRv5 使用 CPU。一次 `kvm_read` 首次调用约 948 ms。随后各 25 次，整图缓存命中中位数 0.115 ms，整图差分中位数 0.130 ms。计时从 Python 客户端发请求到接收结果，静态图片可复用亮度图，未覆盖实时采集、弹窗或模型决策时间。
 
 后端重构后，`TestSampleOnlyBackend` 用只提供状态、取样和整次动作的模拟端点验证整段文本只提交一次。`TestReconnectInvalidatesAction` 覆盖重连后像素和版本号完全相同仍拒绝旧观察的情况。使用 1080p 合成图和 PP-OCR 工作进程的离线回归完成 22 条协议消息，无输入和截图授权。
 

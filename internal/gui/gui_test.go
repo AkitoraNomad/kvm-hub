@@ -345,3 +345,29 @@ func TestDashboard(t *testing.T) {
 		t.Fatal(e, tt.Texts())
 	}
 }
+
+func TestDashboardKeyPermissions(t *testing.T) {
+	a := app{driver: offlineDevices{}, theme: ui.DarkTheme(), feed: &capture.Feed{}, cfg: settings.Base()}
+	a.home = true
+	a.ocr = ocr.Tesseract{Language: "chi_sim"}
+	tt := ui.NewTester(a.view, 880, 648)
+	click := func(text string) {
+		t.Helper()
+		if err := tt.Click(text); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+	}
+	click("允许键鼠")
+	click("编辑键")
+	if !a.editKeys || a.ideKeys || a.enterKey {
+		t.Fatal("unexpected edit permission")
+	}
+	click("允许 Enter")
+	if !a.enterKey || !a.editKeys || a.ideKeys {
+		t.Fatal("unexpected Enter permission")
+	}
+	click("允许键鼠")
+	if a.enterKey || a.editKeys || a.ideKeys || a.controlEnabled {
+		t.Fatal("permissions still enabled")
+	}
+}

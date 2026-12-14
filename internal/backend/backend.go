@@ -41,6 +41,10 @@ type Manual interface {
 	Chord(id kvm.Lease, keys string) error
 }
 
+// MaxText is the number of US keyboard taps in one action. Each tap is
+// a separate command and remains subject to the firmware line limit.
+const MaxText = 192
+
 // Action is one operation against the frame checked immediately before input.
 // Points are in capture pixels. Neither a serial command nor a pixel buffer
 // crosses the boundary. CheckedAt is the local receipt time, not a wire clock.

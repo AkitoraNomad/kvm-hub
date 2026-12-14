@@ -426,7 +426,7 @@ func TestScrollAxes(t *testing.T) {
 		{map[string]any{"horizontal": 8}, []string{"WHEEL 0 8"}},
 		{map[string]any{"vertical": -2}, []string{"WHEEL -2 0"}},
 		{map[string]any{"horizontal": -10, "vertical": 10}, []string{"WHEEL 10 -10"}},
-		{map[string]any{"horizontal": 3, "shift_wheel": true}, []string{"KEYDOWN SHIFT", "WHEEL -3 0", "KEYUP SHIFT"}},
+		{map[string]any{"horizontal": 3, "shift_wheel": true, "allow_ime_switch": true}, []string{"KEYDOWN SHIFT", "WHEEL -3 0", "KEYUP SHIFT"}},
 	} {
 		obs, err := v.Observe(ctx, nil)
 		if err != nil {
@@ -435,7 +435,7 @@ func TestScrollAxes(t *testing.T) {
 		// Invalid axes must be rejected before consuming the observation.
 		for _, bad := range []map[string]any{
 			{}, {"vertical": 0, "horizontal": 0}, {"horizontal": 11}, {"vertical": -11},
-			{"shift_wheel": true, "vertical": 1}, {"shift_wheel": true, "horizontal": 1, "vertical": 1},
+			{"shift_wheel": true, "horizontal": 1}, {"shift_wheel": true, "allow_ime_switch": true, "vertical": 1}, {"shift_wheel": true, "allow_ime_switch": true, "horizontal": 1, "vertical": 1},
 		} {
 			call(obs.ID, bad, false)
 		}

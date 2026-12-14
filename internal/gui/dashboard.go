@@ -21,17 +21,18 @@ type Launch struct {
 	Provider             vision.PerceptionProvider
 }
 type dashboard struct {
-	detail         *mcp.Event
-	reader         *regionReader
-	controlEnabled bool
-	ideKeys        bool
-	past           mcp.Metrics
-	home, images   bool
-	ocr            vision.PerceptionProvider
-	gateway        *mcp.Gateway
-	listener       *mcp.Listener
-	previous       uint64
-	history        []float32
+	detail             *mcp.Event
+	reader             *regionReader
+	controlEnabled     bool
+	ideKeys            bool
+	editKeys, enterKey bool
+	past               mcp.Metrics
+	home, images       bool
+	ocr                vision.PerceptionProvider
+	gateway            *mcp.Gateway
+	listener           *mcp.Listener
+	previous           uint64
+	history            []float32
 }
 
 func (a *app) startService() {
@@ -48,6 +49,7 @@ func (a *app) startService() {
 		}
 		opts.Input = a.input.session
 		opts.IDEKeys = a.ideKeys
+		opts.EditKeys, opts.EnterKey = a.editKeys, a.enterKey
 	}
 	g := mcp.New(engine, opts)
 	l, e := g.Listen(mcp.SocketPath())
@@ -68,7 +70,7 @@ func (a *app) stopService() {
 		a.listener = nil
 		a.gateway = nil
 		a.controlEnabled = false
-		a.ideKeys = false
+		a.ideKeys, a.editKeys, a.enterKey = false, false, false
 	}
 }
 func (a *app) navigate(desktop bool) {
@@ -239,15 +241,25 @@ func (a *app) overview(c *ui.Context) {
 							ui.Checkbox(c, &a.images, "允许截图").Disabled(live)
 							ui.Checkbox(c, &a.controlEnabled, "允许键鼠").Disabled(live)
 							if !a.controlEnabled {
-								a.ideKeys = false
+								a.ideKeys, a.editKeys, a.enterKey = false, false, false
 							}
 						})
 						if a.controlEnabled {
 							row(c).Children(func() {
 								ui.Checkbox(c, &a.ideKeys, "IDE 跳转键").Disabled(live)
-								label(c, "Ctrl+B / Ctrl+Alt+B").TextColor(faint)
+								ui.Checkbox(c, &a.editKeys, "编辑键").Disabled(live)
+								ui.Checkbox(c, &a.enterKey, "允许 Enter").Disabled(live)
+							})
+							row(c).Children(func() {
+								if a.enterKey {
+									label(c, "Enter 可提交命令，请确认焦点").TextColor(red)
+								} else if a.editKeys {
+									label(c, "编辑键包括退格、删除和 Ctrl+Z").TextColor(faint)
+								} else {
+									label(c, "跳转键为 Ctrl+B / Ctrl+Alt+B").TextColor(faint)
+								}
 								if live {
-									label(c, "进入桌面即接管").TextColor(red)
+									label(c, "桌面可接管").TextColor(red)
 								}
 							})
 						}

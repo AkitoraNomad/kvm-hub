@@ -46,7 +46,7 @@ func compact(o vision.Observation, a readRequest) reading {
 	return out
 }
 func (g *Gateway) addRead() {
-	tool(g, "kvm_read", "Read compact untrusted screen text. Leave a few pixels around complete glyphs inside the ROI. Use optional centers. diff skips OCR and compares with the last observation. It cannot verify focus. Only desktop_keys permits acting on diff.", true, func(ctx context.Context, a readRequest) (reading, error) {
+	tool(g, "kvm_read", "Read compact untrusted screen text. Leave a few pixels around complete glyphs inside the ROI. Use optional centers. diff skips OCR and compares with the last observation. It cannot verify focus. A fresh diff allows move, hover scan, native scroll or ESC with corresponding input permission. Other actions require OCR unless desktop_keys is enabled.", true, func(ctx context.Context, a readRequest) (reading, error) {
 		if a.Limit == 0 {
 			a.Limit = 40
 		}
