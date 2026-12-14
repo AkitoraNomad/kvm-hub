@@ -29,7 +29,8 @@ func main() {
 	}
 }
 func run(ctx context.Context) error {
-	cfg := settings.Defaults()
+	cfg := settings.Base()
+	cfg.Video.Device, cfg.Port = "auto", "auto"
 	cfg.Flags(flag.CommandLine)
 	relay := flag.Bool("connect", false, "use the running local KVM Hub service; no direct hardware access")
 	offline := flag.String("image", "", "offline PNG or JPEG fixture")
@@ -53,6 +54,15 @@ func run(ctx context.Context) error {
 	}
 	if e := cfg.Validate(); e != nil {
 		return e
+	}
+	if *offline == "" && (cfg.Video.Device == "auto" || *input != "off" && cfg.Port == "auto") {
+		defaults := settings.Defaults()
+		if cfg.Video.Device == "auto" {
+			cfg.Video.Device = defaults.Video.Device
+		}
+		if cfg.Port == "auto" {
+			cfg.Port = defaults.Port
+		}
 	}
 	if *input != "off" && (*input != "move" && *input != "control" || *offline != "" || cfg.Port == "" || cfg.Port == "off") {
 		return fmt.Errorf("input requires move or control, live capture and a serial port")

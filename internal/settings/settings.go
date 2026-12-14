@@ -35,9 +35,17 @@ func defaultVideo(devices []capture.Device) string {
 	return path
 }
 
+// Base sets defaults without enumerating hardware. Relay and offline clients
+// must parse their flags before deciding whether device discovery is needed.
+func Base() Settings {
+	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Render: "packed", Fit: "fit"}
+}
+
 func Defaults() Settings {
-	path := defaultVideo(capture.Devices())
-	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Device: path, Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Port: hid.DefaultPort(), Render: "packed", Fit: "fit"}
+	s := Base()
+	s.Video.Device = defaultVideo(capture.Devices())
+	s.Port = hid.DefaultPort()
+	return s
 }
 
 func (s *Settings) Flags(fs *flag.FlagSet) {

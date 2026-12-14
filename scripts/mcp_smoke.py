@@ -53,7 +53,8 @@ class Client:
 def smoke(client):
     tools = {t["name"] for t in client.call("tools/list", {})["tools"]}
     print("tools", sorted(tools), flush=True)
-    assert {"kvm_status", "kvm_observe", "kvm_read", "kvm_find_elements", "kvm_wait_change"} <= tools
+    assert {"kvm_status", "kvm_observe", "kvm_read", "kvm_find_elements", "kvm_wait_change",
+            "kvm_screen", "kvm_changes", "kvm_wait_for"} <= tools
     resources = {r["uri"] for r in client.call("resources/list", {})["resources"]}
     assert resources == {"kvm://status", "kvm://observation/latest"}
     status = client.tool("kvm_status")["structuredContent"]
@@ -74,6 +75,20 @@ def smoke(client):
     client.tool("kvm_wait_change", ok=False, frame_id="invalid")
     client.tool("kvm_observe", ok=False, roi=[-1,0,1,1])
     if status["video"]["source"] == "image":
+        screen = client.tool("kvm_screen")["structuredContent"]
+        assert screen["reset"] and screen["revision"] == obs["revision"]
+        diff = client.tool("kvm_changes", since=screen["revision"])["structuredContent"]
+        assert not diff.get("elements") and not diff.get("reset") and diff["frame_id"] != screen["frame_id"]
+        reset = client.tool("kvm_changes", since="expired")["structuredContent"]
+        assert reset["reset"] and reset.get("elements") == screen.get("elements")
+        client.tool("kvm_wait_for", ok=False, query="", timeout_ms=100)
+        missing = client.tool("kvm_wait_for", query="__MISSING_FIXTURE_TEXT__", timeout_ms=50)
+        assert missing["structuredContent"] == {"timed_out": True}
+        for el in screen.get("elements", []):
+            if el["confidence_pct"] >= 60 and len(el["text"].encode()) <= 512:
+                match = client.tool("kvm_wait_for", query=el["text"])["structuredContent"]
+                assert match["match"]["element_id"] == el["element_id"]
+                break
         brief = client.tool("kvm_read", limit=256)["structuredContent"]
         assert brief["source"] == "cache"
         assert brief.get("text", "") == "\n".join(e["text"] for e in obs["elements"])

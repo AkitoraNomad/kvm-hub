@@ -39,21 +39,24 @@ func region(b []int, active image.Rectangle) (image.Rectangle, error) {
 }
 
 type Observation struct {
-	Dark       bool      `json:"dark,omitempty"`
-	Mode       string    `json:"mode,omitempty"`
-	Cached     bool      `json:"cached,omitempty"`
-	ID         string    `json:"frame_id"`
-	Generation uint64    `json:"generation"`
-	Timestamp  time.Time `json:"timestamp"`
-	Width      int       `json:"width"`
-	Height     int       `json:"height"`
-	Active     Box       `json:"active"`
-	ROI        Box       `json:"roi"`
-	Elements   []Element `json:"elements"`
-	Truncated  bool      `json:"truncated,omitempty"`
-	Change     *Change   `json:"change,omitempty"`
-	Hint       string    `json:"hint,omitempty"`
-	OCRMillis  int64     `json:"ocr_ms"`
+	Revision      string `json:"revision,omitempty"`
+	Refreshed     []Box  `json:"refreshed,omitempty"`
+	sourceVersion uint64
+	Dark          bool      `json:"dark,omitempty"`
+	Mode          string    `json:"mode,omitempty"`
+	Cached        bool      `json:"cached,omitempty"`
+	ID            string    `json:"frame_id"`
+	Generation    uint64    `json:"generation"`
+	Timestamp     time.Time `json:"timestamp"`
+	Width         int       `json:"width"`
+	Height        int       `json:"height"`
+	Active        Box       `json:"active"`
+	ROI           Box       `json:"roi"`
+	Elements      []Element `json:"elements"`
+	Truncated     bool      `json:"truncated,omitempty"`
+	Change        *Change   `json:"change,omitempty"`
+	Hint          string    `json:"hint,omitempty"`
+	OCRMillis     int64     `json:"ocr_ms"`
 }
 type Change struct {
 	ID       string  `json:"frame_id"`
@@ -73,11 +76,12 @@ type Status struct {
 	OCR         string  `json:"ocr"`
 }
 type Sample struct {
-	ID     string
-	At     time.Time
-	Gen    uint64
-	Active image.Rectangle
-	Gray   *image.Gray
+	sourceVersion uint64
+	ID            string
+	At            time.Time
+	Gen           uint64
+	Active        image.Rectangle
+	Gray          *image.Gray
 }
 type record struct {
 	sample Sample
@@ -85,17 +89,20 @@ type record struct {
 	issued time.Time
 }
 type Engine struct {
-	feed     *capture.Feed
-	still    image.Image
-	active   image.Rectangle
-	provider PerceptionProvider
-	prefix   string
-	mu       sync.RWMutex
-	last     *record
-	serial   uint64
-	claimed  bool
-	slots    chan struct{}
-	ocr      chan struct{}
+	feed                 *capture.Feed
+	still                image.Image
+	immutableStill       bool
+	active               image.Rectangle
+	provider             PerceptionProvider
+	prefix               string
+	mu                   sync.RWMutex
+	last                 *record
+	serial               uint64
+	epoch, elementSerial uint64
+	cache                []*entry
+	claimed              bool
+	slots                chan struct{}
+	ocr                  chan struct{}
 }
 
 func New(feed *capture.Feed, active image.Rectangle, provider PerceptionProvider) *Engine {
@@ -125,6 +132,7 @@ func OpenImage(path string, provider PerceptionProvider) (*Engine, error) {
 	}
 	v := New(nil, img.Bounds(), provider)
 	v.still = img
+	v.immutableStill = true
 	return v, nil
 }
 func (v *Engine) Status() Status {
@@ -165,7 +173,7 @@ func (v *Engine) release() { <-v.slots }
 
 // read copies luma (or RGB for an explicit screenshot) while the mapping is
 // leased. No device buffer survives OCR, PNG encoding or a client wait.
-func (v *Engine) read(rgb bool) (Sample, image.Image, error) {
+func (v *Engine) read(rgb bool, previous *record) (Sample, image.Image, error) {
 	var color image.Image
 	var f *capture.Frame
 	var sample Sample
@@ -174,6 +182,11 @@ func (v *Engine) read(rgb bool) (Sample, image.Image, error) {
 		color = v.still
 		bounds = color.Bounds()
 		sample = Sample{Gen: 1, ID: v.prefix + "-still", At: time.Now()}
+		if previous != nil && v.immutableStill {
+			sample.Active = v.active
+			sample.Gray = previous.sample.Gray
+			return sample, nil, nil
+		}
 	} else {
 		var version uint64
 		f, version = v.feed.Latest(0)
@@ -189,7 +202,14 @@ func (v *Engine) read(rgb bool) (Sample, image.Image, error) {
 			return sample, nil, errors.New("frame exceeds vision budget")
 		}
 		bounds = image.Rect(0, 0, f.Width, f.Height)
-		sample = Sample{Gen: f.Generation, ID: fmt.Sprintf("%s-%d-%d", v.prefix, f.Generation, version), At: st.Last}
+		sample = Sample{sourceVersion: version, Gen: f.Generation, ID: fmt.Sprintf("%s-%d-%d", v.prefix, f.Generation, version), At: st.Last}
+		// Feed versions only repeat for byte-identical frames. Keep a fresh
+		// timestamp but reuse the immutable luma buffer across observations.
+		if previous != nil && previous.sample.ID == sample.ID {
+			sample.Active = previous.sample.Active
+			sample.Gray = previous.sample.Gray
+			return sample, nil, nil
+		}
 		if rgb || f.Pixel != "YUYV" {
 			color, err = f.RGBA(nil)
 			if err != nil {
@@ -224,11 +244,15 @@ func (v *Engine) read(rgb bool) (Sample, image.Image, error) {
 }
 
 func (v *Engine) Snapshot() (Sample, error) {
+	return v.snapshot(nil)
+}
+
+func (v *Engine) snapshot(previous *record) (Sample, error) {
 	if err := v.acquire(); err != nil {
 		return Sample{}, err
 	}
 	defer v.release()
-	s, _, e := v.read(false)
+	s, _, e := v.read(false, previous)
 	return s, e
 }
 
@@ -237,7 +261,7 @@ func (v *Engine) Screenshot(roi []int) (string, Box, []byte, error) {
 		return "", Box{}, nil, e
 	}
 	defer v.release()
-	s, img, err := v.read(true)
+	s, img, err := v.read(true, nil)
 	if err != nil {
 		return "", Box{}, nil, err
 	}
@@ -276,6 +300,9 @@ func (v *Engine) Observe(ctx context.Context, roi []int) (Observation, error) {
 }
 
 func samePixels(a, b *image.Gray, r image.Rectangle) bool {
+	if a == b {
+		return true
+	}
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		i, j := a.PixOffset(r.Min.X, y), b.PixOffset(r.Min.X, y)
 		if !bytes.Equal(a.Pix[i:i+r.Dx()], b.Pix[j:j+r.Dx()]) {
@@ -310,7 +337,11 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 	default:
 		return Observation{}, errors.New("OCR busy")
 	}
-	s, err := v.Snapshot()
+	v.mu.RLock()
+	epoch := v.epoch
+	v.mu.RUnlock()
+	prev := v.current()
+	s, err := v.snapshot(prev)
 	if err != nil {
 		return Observation{}, err
 	}
@@ -319,9 +350,9 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 		return Observation{}, err
 	}
 	b := s.Gray.Bounds()
-	o := Observation{ID: s.ID, Generation: s.Gen, Timestamp: s.At, Width: b.Dx(), Height: b.Dy(), ROI: box(r), Active: box(s.Active)}
-	prev := v.current()
+	o := Observation{sourceVersion: s.sourceVersion, ID: s.ID, Generation: s.Gen, Timestamp: s.At, Width: b.Dx(), Height: b.Dy(), ROI: box(r), Active: box(s.Active)}
 	o.Mode = mode
+	base := v.lookup(o.scope())
 	same := prev != nil && prev.sample.Gen == s.Gen && prev.sample.Gray.Bounds() == b
 	if same {
 		diff := Compare(prev.sample, s, r)
@@ -330,22 +361,15 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 	if mode == "diff" {
 		o.Elements = []Element{}
 		o.Dark = darkRegion(s.Gray, r)
-	} else if same && prev.obs.Mode == mode && prev.obs.ROI == o.ROI && samePixels(prev.sample.Gray, s.Gray, r) {
+	} else if base != nil && samePixels(base.sample.Gray, s.Gray, r) {
 		o.Cached = true
-		o.Elements = prev.obs.Elements
-		o.Hint = prev.obs.Hint
-		o.Truncated = prev.obs.Truncated
+		o.Elements = base.latest().Elements
+		o.Hint = base.latest().Hint
+		o.Truncated = base.latest().Truncated
 	} else {
 		start := time.Now()
-		recognize := v.provider.Recognize
-		if mode == "block" {
-			if p, ok := v.provider.(interface {
-				RecognizeBlock(context.Context, *image.Gray, image.Rectangle) ([]Element, error)
-			}); ok {
-				recognize = p.RecognizeBlock
-			}
-		}
-		elements, e := recognize(ctx, s.Gray, r)
+		elements, regions, e := v.recognize(ctx, s.Gray, r, mode, base)
+		o.Refreshed = regions
 		if e != nil {
 			return Observation{}, e
 		}
@@ -362,7 +386,7 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 				continue
 			}
 			x, y := (rr.Min.X+rr.Max.X-1)/2, (rr.Min.Y+rr.Max.Y-1)/2
-			item.ID = fmt.Sprintf("t%d-%d-%d-%d", rr.Min.X, rr.Min.Y, rr.Max.X, rr.Max.Y)
+
 			item.Center = [2]int{x, y}
 			item.Normalized = [2]float64{float64(x-s.Active.Min.X) / float64(s.Active.Dx()-1), float64(y-s.Active.Min.Y) / float64(s.Active.Dy()-1)}
 			if item.Confidence >= 0.6 {
@@ -382,13 +406,7 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 	if now := v.Status(); !now.Online || now.Generation != s.Gen {
 		return Observation{}, errors.New("stream changed during observation")
 	}
-	v.mu.Lock()
-	v.serial++
-	o.ID = fmt.Sprintf("%s.%d", s.ID, v.serial)
-	v.claimed = false
-	v.last = &record{s, o, time.Now()}
-	v.mu.Unlock()
-	return o, nil
+	return v.publish(s, o, base, epoch)
 }
 
 func Find(o Observation, query string) (Observation, error) {
@@ -409,6 +427,9 @@ func Find(o Observation, query string) (Observation, error) {
 // Compare ignores low-level luma noise. Coordinates are always full-frame.
 func Compare(a, b Sample, r image.Rectangle) Change {
 	d := Change{ID: b.ID}
+	if a.Gen == b.Gen && a.Gray == b.Gray {
+		return d
+	}
 	if a.Gen != b.Gen || a.Gray.Bounds() != b.Gray.Bounds() {
 		d.Changed = true
 		d.Bounds = box(r)
@@ -443,6 +464,8 @@ func Compare(a, b Sample, r image.Rectangle) Change {
 func (v *Engine) Forget() {
 	v.mu.Lock()
 	v.last = nil
+	v.cache = nil
+	v.epoch++
 	v.mu.Unlock()
 }
 
@@ -471,7 +494,7 @@ func (v *Engine) Wait(ctx context.Context, base Sample, roi []int, timeout time.
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		s, _, e := v.read(false)
+		s, _, e := v.read(false, nil)
 		if e != nil {
 			return Change{}, e
 		}

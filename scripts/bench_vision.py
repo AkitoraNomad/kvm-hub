@@ -18,9 +18,9 @@ LINES = ["Open Project", "设备设置", "README.md", "项目管理", "Build suc
 FONT = "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"
 
 
-def draw(path):
+def draw(path, size=24):
     cmd = ["magick", "-size", "1920x1080", "xc:#202329", "-fill", "#e5ebf2",
-           "-font", os.getenv("KVM_BENCH_FONT", FONT), "-pointsize", "24"]
+           "-font", os.getenv("KVM_BENCH_FONT", FONT), "-pointsize", str(size)]
     for i, label in enumerate(LINES):
         cmd.extend(["-annotate", f"+{40+610*(i//4)}+{50+55*(i%4)+295*(i//4)}", label])
     subprocess.run(cmd + ["-depth", "8", str(path)], check=True)
@@ -47,8 +47,15 @@ def measure(path, device, n):
                 assert not o.get("cached")
                 words = {norm(el["text"]) for el in o["elements"]}
                 hits.append(sum(norm(s) in words for s in LINES[:count]))
+            cached = []
+            for _ in range(10):
+                start = time.perf_counter()
+                change = c.tool("kvm_changes", since=o["revision"], roi=o["roi"])["structuredContent"]
+                cached.append((time.perf_counter()-start)*1000)
+                assert not change.get("reset") and not change.get("elements") and change["revision"] == o["revision"]
             print(json.dumps(dict(device=device, width=w, first_ms=round(timings[0], 1),
                                   median_ms=round(statistics.median(timings[1:]), 1),
+                                  cache_ms=round(statistics.median(cached), 2),
                                   max_ms=round(max(timings[1:]), 1), hits=hits, labels=count)), flush=True)
     finally:
         c.close()
@@ -58,9 +65,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("devices", nargs="*", default=["tesseract", "CPU", "GPU", "NPU"])
     parser.add_argument("--runs", type=int, choices=range(1, 21), default=5)
+    parser.add_argument("--size", type=int, choices=(14, 24), default=24)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp)/"fixture.png"
-        draw(image)
+        draw(image, args.size)
         for device in args.devices:
             measure(image, device, args.runs)

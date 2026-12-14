@@ -38,7 +38,7 @@ func (g *Gateway) cancelInput(close bool) {
 }
 
 type target struct {
-	FrameID   string `json:"frame_id" jsonschema:"Latest kvm_read, kvm_observe or kvm_find_elements frame_id, consumed once"`
+	FrameID   string `json:"frame_id" jsonschema:"Latest observation frame_id, consumed once. Revisions cannot authorize input."`
 	ElementID string `json:"element_id,omitempty" jsonschema:"OCR element. Supply this OR point."`
 	Point     []int  `json:"point,omitempty" jsonschema:"[x,y] inside observed ROI in capture pixels"`
 }

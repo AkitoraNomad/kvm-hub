@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"slices"
@@ -222,5 +223,61 @@ func TestCompact(t *testing.T) {
 	b := compact(o, readRequest{Limit: 2})
 	if b.Truncated || b.Text != "Open\nProject" {
 		t.Fatal(b)
+	}
+}
+
+// Verify the three text tools against a changing stream and keep the
+// one-action token separate from the longer-lived semantic revision.
+func TestScreenWaitAndDelta(t *testing.T) {
+	d := &desktop{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) { return d, nil }}
+	go feed.Run(ctx, capture.Config{}, true, func() {})
+	engine := vision.New(feed, image.Rectangle{}, d)
+	until(t, func() bool { return engine.Status().Online })
+	g := New(engine, Options{})
+	c, s := sdk.NewInMemoryTransports()
+	if _, err := g.server.Connect(ctx, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	client, err := sdk.NewClient(&sdk.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	call := func(name string, args map[string]any, out any) {
+		t.Helper()
+		res, e := client.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+		if e != nil || res.IsError {
+			t.Fatal(res, e)
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(*sdk.TextContent).Text), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var initial screenResult
+	call("kvm_screen", map[string]any{}, &initial)
+	if !initial.Reset || len(initial.Elements) != 1 || initial.Elements[0].Text != "Open" {
+		t.Fatal(initial)
+	}
+	go func() {
+		time.Sleep(70 * time.Millisecond)
+		d.mu.Lock()
+		d.state = 80
+		d.mu.Unlock()
+	}()
+	var m matchResult
+	call("kvm_wait_for", map[string]any{"query": "name", "timeout_ms": 2000}, &m)
+	if m.Match == nil || m.Match.Text != "Name" || m.Match.ID == initial.Elements[0].ID {
+		t.Fatal(m)
+	}
+	var delta screenResult
+	call("kvm_changes", map[string]any{"since": initial.Revision}, &delta)
+	if delta.Reset || len(delta.Elements) != 1 || delta.Elements[0].ID != m.Match.ID || !slices.Equal(delta.Removed, []string{initial.Elements[0].ID}) || delta.FrameID == m.FrameID || delta.Revision != m.Revision {
+		t.Fatal(delta)
+	}
+	if _, _, err := engine.Claim(m.FrameID); err == nil {
+		t.Fatal("accepted superseded frame")
 	}
 }

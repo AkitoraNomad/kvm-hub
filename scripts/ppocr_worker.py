@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-os.environ.setdefault("OPENVINO_TELEMETRY_DISABLED", "1")
+os.environ["OPENVINO_TELEMETRY_OPTOUT"] = "1"
 import cv2
 import numpy as np
 import openvino as ov
@@ -95,6 +95,7 @@ def main():
             raise ValueError("invalid frame header")
         frame = np.frombuffer(source.read(w*h), dtype=np.uint8).reshape(h, w)
         print(json.dumps(engine.recognize(frame), ensure_ascii=False, allow_nan=False), flush=True)
+        del frame
 
 
 if __name__ == "__main__":
