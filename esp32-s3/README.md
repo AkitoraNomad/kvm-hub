@@ -1,5 +1,9 @@
 # ESP32-S3 双 USB 键鼠桥
 
+[KVM-Hub 主程序](../README.md) · [设备与控制权](../ARCHITECTURE.md#输入与中断) · [串口命令](PROTOCOL.md) · [构建与刷写](BUILD_FLASH.md)
+
+本目录是独立的 `s3_hid` 固件工程。KVM-Hub 的设备后端重构保留了现有串口协议。已经刷入该固件且状态正常的板子可直接使用。Go 串口驱动无需 ESP-IDF、Python 或 pyserial。Python 参考工具需要 pyserial。
+
 控制端接 CH340（本机 `/dev/ttyUSB0`），目标电脑接 ESP32-S3 原生 USB。
 同一台电脑也可以同时接两个口。原生口运行后由下载模式的串口切换成
 USB HID 键盘和绝对鼠标，共用一个 HID 接口，报告 ID 分别为 1、2。
@@ -7,16 +11,34 @@ USB HID 键盘和绝对鼠标，共用一个 HID 接口，报告 ID 分别为 1�
 
 ## 使用
 
-固件运行后，从本目录执行以下命令。示例用 1366×768 单屏。
+从 KVM-Hub 仓库根目录检查串口。请先关闭占用该串口的 GUI、独立控制服务或串口监视器，按枚举结果替换端口。以下命令只查询状态。
+
+```sh
+CGO_ENABLED=0 go build -o bin/ ./cmd/kvmctl
+./bin/kvmctl devices
+./bin/kvmctl hid -port /dev/ttyUSB0 PING
+./bin/kvmctl hid -port /dev/ttyUSB0 STATUS
+```
+
+`USB=1` 代表目标侧就绪。空闲时应看到 `BUTTONS=0 MODS=0 KEYS=0 PENDING=0`。只连接 CH340 时仍可测试串口。若只需要视频和区域 OCR，主程序可用 `-port off`。
+
+### Python 参考工具
+
+以下示例均在固件目录运行。从仓库根目录执行一次 `cd esp32-s3`。先运行查询，后续移动和拖动示例仅在专用测试桌面执行。
 
 ```sh
 ./hidctl PING
 ./hidctl STATUS
+```
+
+以下示例会移动目标光标，坐标范围采用 1366×768 单屏。
+
+```sh
 ./hidctl --size 1366 768 MOVE 683 384
 ./hidctl ABS 16384 16384
 ```
 
-`./hidctl` 使用本机 EIM 的 Python 和 pyserial。其他电脑可以安装 pyserial，
+`./hidctl` 按 [解释器选择规则](PROTOCOL.md#cli) 启动 Python。缺少 `serial` 模块时按[虚拟环境步骤](PROTOCOL.md#python-env)安装 pyserial，也可以直接
 用 `python3 hidctl.py -p /dev/ttyUSB0 STATUS`，Windows 可将端口换成 COM 号。
 控制端选择独立串口桥，可用 `S3_PORT` 指定默认串口。只允许一个控制进程占用端口。
 使用持续连接可减少打开串口的开销，并避开某些板子开关串口时的复位。
@@ -71,6 +93,8 @@ USB 中断后，固件尝试在恢复时释放遗留按键。重新连接后重�
 
 ## 编译与测试
 
+以下示例使用原验证机上的 ESP-IDF 激活脚本。其他环境请按[工具链与工作目录](BUILD_FLASH.md#environment)调整路径。仅运行[主机端测试](BUILD_FLASH.md#test)无需开发板或 ESP-IDF。
+
 ```sh
 export EIM_SKIP_REGISTRY_SYNC=1
 source ~/.espressif/tools/activate_idf_v6.1.1.sh
@@ -108,12 +132,9 @@ GTK_A11Y=none /usr/bin/python tests/desktop_test.py
 
 ## 使用预编译固件
 
-压缩包中 `firmware/` 的三个二进制文件和 `flash_args` 对应本次上板版本。
-仅适用于上述 16 MB 开发板。使用已激活的 ESP-IDF 环境，在压缩包解压目录中
-执行以下命令会覆盖原程序。仅使用工具时无需重新烧写。
+仓库中的 [firmware/](firmware/) 保存了本次上板的三个二进制文件、`flash_args` 和校验清单。
+仅适用于上述 16 MB 开发板。使用已激活的 ESP-IDF 环境，按[预编译镜像刷写步骤](BUILD_FLASH.md#flash)确认端口。下列命令从固件目录运行，仅校验文件，不写板。
 
 ```sh
-cd firmware
-sha256sum -c SHA256SUMS
-python -m esptool --chip esp32s3 -p /dev/ttyUSB0 -b 460800 write-flash @flash_args
+(cd firmware && sha256sum -c SHA256SUMS)
 ```

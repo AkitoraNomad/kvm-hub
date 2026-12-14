@@ -1,6 +1,16 @@
 # 本地屏幕识别与离线测量
 
+[运行入口](README.md#quickstart) · [取帧与缓存](ARCHITECTURE.md#预览与取帧) · [MCP 代码阅读](MCP.md#在-ide-中阅读代码)
+
 ## 使用方式
+
+| 入口 | 取样来源 | 选区或识别模式 |
+| --- | --- | --- |
+| GUI 区域 OCR | 打开时定格的彩色画面，点击「更新画面」才重新采集 | 拖选或识别全图，单栏代码可选「密集文本」 |
+| MCP 实时观察 | 最新亮度图，YUYV 直接抽取 Y 分量 | `roi` 使用整帧像素。多栏先用默认模式，单栏代码可试 `mode:"block"` |
+| 独立 MCP 离线图片 | `-image` 加载的 PNG 或 JPEG | 可重复比较同一张图中的区域和识别模式，输入始终关闭 |
+
+GUI 定格先生成彩色图，再从这张图计算灰度。实时 MCP 的 YUYV 路径直接提取亮度。即使使用相同模型和坐标，画面时刻、色彩转换和亮度范围也可能导致结果不同。排查时先固定同一张离线图，再比对模型、模式和实际送入的选区。
 
 独立 MCP 默认使用 Tesseract。`-connect` 与 GUI 区域 OCR 共用识别后端，缓存和输入授权相互隔离。默认启动时，GUI 会查找 `KVM_OCR_MODELS` 或相对于 `bin/kvm-hub` 的 `../.cache/ocr`。模型齐全时，首次识别用 `python3 -I` 运行内嵌适配器。请把依赖安装在系统或当前虚拟环境中。模型缺失时使用 Tesseract，自动选择的适配器运行失败时结果栏会标明回退。
 
@@ -25,10 +35,31 @@ KVM_OCR_DEVICE=NPU python3 scripts/mcp_smoke.py -image fixture.png -ocr-worker .
 
 ## 结构和替换后端
 
+[设备后端](internal/backend/backend.go)的 `Frames` 提供图像，识别器仅负责将像素转换成元素。替换采集来源无需改动模型协议，替换模型也无需触碰 V4L2 或 HID。
+
 - `internal/vision` 定义 `PerceptionProvider`，接收亮度图和识别区域，返回采集坐标下的文字、边界和置信度。`BlockProvider` 是可选的密集文本接口。区域缓存、变化合并、稳定 ID 和版本历史由 Go 维护。
 - `internal/ocr` 提供 Tesseract 和通用工作进程适配器。命令入口创建提供方，GUI、MCP 和采集模块均不解析模型权重或选择加速设备。
 - [PP-OCR 适配器](scripts/ppocr_worker.py)负责模型编译、归一化、水平文本框提取和 CTC 解码。固定检测输入 960×544。短行使用 320×48，长行按需编译 960×48 识别图，超长行优先在空白处切分并拼回同一文字框。密集文本模式在选区原始分辨率上按明暗差分行，适合背景均匀的单栏内容。分行失败时使用普通检测。多栏菜单或复杂界面建议使用普通模式。
 - 按需识别，无任务时不持续推理。独立进程在主程序退出时关闭。它与本机用户具有相同的文件访问权限，请仅使用受信任的程序。工作进程接收请求范围内的像素，未开启截图工具时同样如此。
+
+### 取样、缓存和资源占用
+
+1. `Frames.Status` 读取最近的元数据。取样时带上已有的采集代次和内容版本。若画面未变且信号仍新鲜，`Sample` 仅更新时间，视觉引擎复用已有的亮度图。
+2. 出现新画面时，设备侧复制出独立样本，取样后归还帧引用。单帧最多 `4096 × 2304` 个像素。当前实现按整帧取样，1080p 灰度像素约 1.98 MiB。缩小 ROI 主要减少识别、进程间传输和返回内容。
+3. 视觉引擎在同一采集代次、布局、模式和 ROI 内比较灰度像素。区域外变化不一定触发重新识别。即使复用文字，新的观察仍有独立编号。GUI 定格与 MCP 各自保存观察历史。
+4. 通用工作进程只接收本次识别区域内的灰度字节，可能是局部刷新带。`-allow-images` 控制 MCP 客户端能否请求 PNG，不会关闭本地 OCR 的像素输入。
+
+重构后使用合成图在 `KVM_OCR_DEVICE=NPU` 配置下验证了 GUI 框选与模拟采集流的增量识别。以下测试需要模型和前述绘图依赖。`bench_vision.py` 默认在临时目录生成图片，下例单独调用其绘图函数，保留样本供 GUI 测试和 MCP 离线回归复用。
+
+```bash
+fixture_dir=$(mktemp -d)
+PYTHONPATH=scripts python3 -B -c 'import bench_vision, sys; bench_vision.draw(sys.argv[1])' "$fixture_dir/test.png"
+KVM_TEST_OCR_IMAGE="$fixture_dir/test.png" KVM_OCR_DEVICE=NPU \
+  go test -count=1 -v -run '^TestRegionModel$' ./internal/gui
+KVM_TEST_PPOCR=1 KVM_OCR_DEVICE=NPU \
+  go test -count=1 -v -run '^TestModelDelta$' ./internal/ocr
+python3 scripts/mcp_smoke.py -image "$fixture_dir/test.png" -ocr-worker ./scripts/ppocr_worker.py
+```
 
 ### 自定义工作进程协议 v1
 

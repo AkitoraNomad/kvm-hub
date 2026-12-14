@@ -6,7 +6,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 **[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 默认提供结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。GUI 服务在本机已有模型时优先使用 [PP-OCRv5 和 OpenVINO](VISION.md)，独立 MCP 默认使用 Tesseract。后续继续验证视觉识别、人工接管与长时间稳定性。
 
-[增量查询和条件等待](MCP.md#增量读取与等待) · [离线推理实测](VISION.md) · [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [预览原型报告](MYGO_VIDEO_POC.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
+[架构与部署边界](ARCHITECTURE.md) · [增量查询和条件等待](MCP.md#增量读取与等待) · [离线推理实测](VISION.md) · [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 
 ## 硬件连接
 
@@ -23,31 +23,41 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 设备编号可能随插拔变化。分接两台电脑前，按开发板的[接线说明](esp32-s3/PROTOCOL.md#connect)确认双 USB 供电方式。固件构建和刷写见[操作指南](esp32-s3/BUILD_FLASH.md)。
 
-本次目标桌面为 4K，采集画面为 1920×1080。单屏完整画面可按有效区域的相对位置映射到 HID 的 0–32767 范围。`SIZE` 只定义 `MOVE` 使用的坐标范围。黑边、裁剪、旋转和多屏布局需要单独标定。
+早期实测使用 4K 目标桌面和 1920×1080 采集画面。更换目标机后以实际协商尺寸为准。单屏完整画面可按有效区域的相对位置映射到 HID 的 0–32767 范围。`SIZE` 只定义 `MOVE` 使用的坐标范围。黑边、裁剪、旋转和多屏布局需要单独标定。
 
 <a id="quickstart"></a>
 
 ## 快速运行
 
-从仓库根目录构建。使用 Go 1.27.3 或更新版本。桌面端需要 Linux 图形环境和可用的图形驱动，CLI 可在无头环境单独构建。请根据枚举结果替换设备路径，并确认当前会话对设备有读写权限。
+| 目标 | 入口 | 设备与授权 |
+| --- | --- | --- |
+| 仅查看画面或框选文字 | `./bin/kvm-hub -port off` | 只使用采集卡，区域 OCR 无需 MCP |
+| 本机 Agent 观察桌面 | `./bin/kvm-hub -mcp -port off`，由客户端启动 `./bin/kvm-mcp -connect` | 共享 GUI 采集。默认关闭截图和输入 |
+| 手动操作目标机 | `./bin/kvm-hub -desktop` | 连接键鼠桥后，在窗口中启用控制 |
+| 无窗口运行 MCP | [独立模式](MCP.md#独立运行) | 直接持有设备。关闭占用同一设备的程序 |
+| 无硬件调试 | [离线回归](MCP.md#本地回归) | 使用 PNG 或 JPEG，不打开采集卡和串口 |
+| 检查已刷写的开发板 | [固件与串口诊断](esp32-s3/README.md) | 已运行 `s3_hid` 的板子无需为本次 Go 重构重新刷写 |
+
+从仓库根目录构建。使用 Go 1.27.3 或更新版本。采集驱动支持 Linux amd64 和 arm64。桌面端需要 Linux 图形环境和可用的图形驱动，CLI 可在无头环境单独构建。请根据枚举结果替换设备路径，并确认当前会话对设备有读写权限。
 
 ```bash
 # Linux Wayland 桌面版需要 C 编译器、pkg-config 和下列开发库
 pkg-config --modversion gtk+-3.0 wayland-client wayland-egl egl glesv2
 CGO_ENABLED=1 go build -o bin/ ./cmd/...
 ./bin/kvmctl devices
-./bin/kvmctl status -port /dev/ttyUSB0
-./bin/kvm-hub -port /dev/ttyUSB0
+./bin/kvm-hub -desktop -port off         # 首次核对画面，暂不连接键鼠桥
 ```
 
 没有已保存的视频配置时，程序会自动选择唯一的支持 YUYV 的 `USB3.0 UHD` 采集卡。其他型号或多张同名采集卡需在「设备与显示」选择，或使用 `-device` 指定 `kvmctl devices` 列出的路径。GUI 显示当前节点，应用设置时优先保存 `/dev/v4l/by-id/` 下的链接。CLI 和独立 MCP 使用自动选择或显式参数，不读取 GUI 配置。
 
 **更换设备后出现格式错误**　例如请求 YUYV 却收到 GREY 360×360，先检查旧的 `/dev/videoN` 是否已分配给内置摄像头。运行 `./bin/kvmctl devices` 核对名称和格式，重新选择采集卡并点击「应用并重连」。无持久链接的设备仍使用节点编号，重新插拔后需核对。
 
-也可以直接指定启动页面或服务。
+确认画面后，关闭上一步的窗口，再选择需要的运行方式。以下示例分组使用，前两行用于手动控制，后两行用于共享只读服务。
 
 ```bash
-./bin/kvm-hub -desktop                         # 直接打开近程桌面
+./bin/kvmctl status -port /dev/ttyUSB0         # 检查视频、串口与 USB 状态
+./bin/kvm-hub -desktop -port /dev/ttyUSB0      # 直接打开近程桌面
+
 ./bin/kvm-hub -mcp -port off                   # 只读服务总览，不打开串口
 ./bin/kvm-mcp -connect                         # MCP 客户端启动的 stdio 桥
 ```
@@ -64,7 +74,7 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 「最近调用」中每条记录都可点击「详情」查看参数和返回值，也可复制单栏或清空列表。详见[保留范围与隐私说明](MCP.md#设备授权与接管)。
 
-**桌面操作**
+### 桌面操作
 
 1. 从总览点击「近程桌面」，默认只预览。完全禁用串口请传 `-port off`。连接串口时程序会检查目标 USB 状态并清理残留的按键。启动后先核对设备、画面和 `USB 1`。
 2. 通过「设备与显示」选择分辨率、帧率、渲染路径、颜色和缩放。「应用并重连」会保存到 `$XDG_CONFIG_HOME/kvm-hub/settings.json`，默认位于 `~/.config/kvm-hub/`。命令行可覆盖已保存的设置。
@@ -100,7 +110,9 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 **Wayland 默认加速**　在 `packed`、`fit`、紧密排列 YUYV 下，桌面端优先将视频放在独立 EGL 子表面，顶部显示 `wayland-egl`。MyGo 仍管理窗口、键鼠和工具栏。打开设置、显示校准标记、切换到其他缩放方式或原生路径不可用时，自动使用 MyGo 绘制。勾选「仅 MyGo 渲染」或传入 `-mygo-only` 可单独关闭视频加速，快捷键锁定保持可用。
 
-358H + Arc B390、KDE Wayland 2 倍缩放、1080p60、连续预览不限帧，两轮各 30 秒实测更新率均为 59.97 fps。进程 CPU 从 MyGo 的 **23.04%** 降至 Wayland EGL 的 **7.02%**，100% 对应一个逻辑核。监看场景仍可传入 `-preview-fps 30` 独立限制预览刷新。详见[复现步骤及测量边界](DESKTOP_PERFORMANCE.md)。
+后端重构前的实机记录来自 358H + Arc B390、KDE Wayland 2 倍缩放、1080p60、连续预览不限帧，两轮各 30 秒实测更新率均为 59.97 fps。进程 CPU 从 MyGo 的 **23.04%** 降至 Wayland EGL 的 **7.02%**，100% 对应一个逻辑核。监看场景仍可传入 `-preview-fps 30` 独立限制预览刷新。详见[实机复现步骤](DESKTOP_PERFORMANCE.md#egl)。
+
+后端重构后的[合成帧对照](DESKTOP_PERFORMANCE.md#local)中，借还最新帧仍为零分配，1080p 亮度提取中位耗时从 569 µs 降至 360 µs。这组数据并未测量 GPU 呈现和整机 CPU。
 
 ## 代码结构与测试
 
@@ -140,7 +152,7 @@ CGO_ENABLED=1 go test -race ./...
 - **视觉识别** 只依赖 `Frames.Status/Sample`。采集端按需提供独立的亮度图或彩色图，归还设备缓冲区后再做 OCR。采集代次和内容版本均未变化时可以复用亮度图。识别器仍由 `vision.PerceptionProvider` 注入。
 - **MCP 输入** 在工作站校验权限、单次观察和画面变化。`Actions.Perform` 每次接收一个完整动作。设备侧检查采集代次、尺寸和时效，持有控制权并执行整个动作，遇到取消或视频中断就释放。详见[离线性能对照](DESKTOP_PERFORMANCE.md)。
 
-下表列出部署目标。当前只实现进程内设备后端，`-connect` 仍使用本机 Unix 套接字。独立网络节点和视频编码留在 Phase 2.5。
+下表列出部署目标。设备持有者、帧生命周期和未来节点协议约束见[架构说明](ARCHITECTURE.md)。当前只实现进程内设备后端，`-connect` 仍使用本机 Unix 套接字。独立网络节点和视频编码留在 Phase 2.5。
 
 | 组件 | 职责 | 部署方式 |
 | --- | --- | --- |
@@ -152,18 +164,17 @@ CGO_ENABLED=1 go test -race ./...
 
 同一时刻只有一个控制者能发送输入。节点只为有效控制者续期，失焦、断线或接管时停止续期并释放按键。AI 默认接收带帧编号的 OCR 文字行和坐标摘要，必要时再取局部图或全图。执行点击前要复核目标区域。
 
-核心和无头 CLI 继续支持纯 Go 构建（`CGO_ENABLED=0 go build -o bin/ ./cmd/kvmctl`）。桌面端使用 cgo 启用 Wayland 扩展，可用 `CGO_ENABLED=0 go build -o bin/ ./cmd/kvm-hub` 构建兼容版。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。正式应用使用[根模块](go.mod)，[视频原型](poc/mygo-video/go.mod)保留为独立模块，便于对照测试。
+核心和无头 CLI 继续支持纯 Go 构建（`CGO_ENABLED=0 go build -o bin/ ./cmd/kvmctl`）。桌面端使用 cgo 启用 Wayland 扩展，可用 `CGO_ENABLED=0 go build -o bin/ ./cmd/kvm-hub` 构建兼容版。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。桌面端、MCP 和诊断工具共用[根模块](go.mod)。
 
 ## 开发进度
 
 | 阶段 | 交付内容 | 状态 |
 | --- | --- | --- |
 | 0 | ESP32-S3 固件、串口协议和参考客户端 | 已完成 |
-| 0.5 | MyGo 三种预览路径对比 | 已完成短时验证 |
-| 1 | Go 采集、HID、会话与 `kvmctl` | 已实现，待长测与实机输入验收 |
+| 1 | Go 本地设备后端、采集、HID、会话与 `kvmctl` | 已通过 ARM64 交叉构建与模拟中断测试，待板上和长时验收 |
 | 2 | MyGo 窗口内近程控制 | 已实现，待闭环与稳定性验收 |
-| 3 | 本地 MCP、视觉感知、动作验证与人工接管 | 本地版已实现，视觉与接管继续验收 |
-| 2.5 | 局域网 WebRTC 和硬件编码原型 | 本地 AI 闭环之后 |
+| 3 | 本地 MCP、区域 OCR、Java 摘要、跳转验证和受控输入 | 当前优先。继续验证实机识别、动作反馈和人工接管 |
+| 2.5 | 局域网 WebRTC 和硬件编码 | 本地 AI 闭环之后 |
 | 4+ | 嵌入式适配、多节点和跨平台扩展 | 计划中 |
 
 各阶段的交付物、依赖关系和验收方法见 [ROADMAP.md](ROADMAP.md)。

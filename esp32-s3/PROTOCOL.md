@@ -1,6 +1,6 @@
 # ESP32-S3 双 USB 键鼠桥 · 串口协议与使用指南
 
-适用于本项目的 `s3_hid` 固件与 [hidctl.py](hidctl.py)。需要从源码编译或给板子写入固件时，请看[固件构建与刷写指南](BUILD_FLASH.md)。
+适用于本项目的 `s3_hid` 固件、[hidctl.py](hidctl.py) 和 [KVM-Hub Go 驱动](../internal/hid/)。需要从源码编译或给板子写入固件时，请看[固件构建与刷写指南](BUILD_FLASH.md)。
 
 **先用 `PING` 测串口，再用 `STATUS` 看目标 USB。** 已知目标桌面分辨率时用 `SIZE` 和 `MOVE`，直接发送归一化坐标时用 `ABS`。所有键鼠示例都会作用于原生 USB 所接的目标电脑，操作前请把焦点切到合适的测试窗口。
 
@@ -30,7 +30,7 @@
 
 ### 本机快速检查
 
-在项目根目录或解压后的根目录执行。此组命令只查询状态。
+下文的 `./hidctl` 和 Python 命令均在固件工程根目录执行。从 KVM-Hub 仓库根目录先运行 `cd esp32-s3`。若使用 Go 而非 Python 工具，见[仓库根目录的查询命令](README.md#使用)。同一时刻只让一个进程持有 CH340。此组命令只查询状态。
 
 ```bash
 lsusb
@@ -55,14 +55,23 @@ OK USB=1 SIZE=0,0 POS=-1,-1 BUTTONS=0 MODS=0 KEYS=0 PENDING=0
 
 预期看到 `SIZE=1366,768 POS=16396,16405`。若只想移动到归一化范围的中间附近，可直接执行 `./hidctl ABS 16384 16384`。
 
+<a id="python-env"></a>
+
 ### 换一台控制电脑
 
-控制端只需 Python 3 和 pyserial。本项目的 Python 示例使用 Python 3.8 或更新版本。Linux 下可用独立虚拟环境。
+使用 Python 参考客户端需要 Python 3 和 pyserial。Go 驱动无需这些依赖。本项目的 Python 示例使用 Python 3.8 或更新版本。Linux 下可用独立虚拟环境。
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
+python3 -m venv "$HOME/.venvs/kvm-hid"
+. "$HOME/.venvs/kvm-hid/bin/activate"
 python -m pip install pyserial==3.5
+export IDF_PYTHON_ENV_PATH="$VIRTUAL_ENV"
+python tests/serial_test.py     # 只使用伪终端
+```
+
+`IDF_PYTHON_ENV_PATH` 指向虚拟环境根目录。此设置只用于让 `hidctl` 选择同一个解释器。建议在单独终端运行，避免覆盖 ESP-IDF 构建环境。需要查询真实设备时，确认端口空闲后再运行以下命令。
+
+```bash
 python hidctl.py -p /dev/ttyUSB0 STATUS
 ```
 
@@ -182,7 +191,11 @@ OK USB=1 SIZE=1366,768 POS=16396,16405 BUTTONS=1 MODS=2 KEYS=0 PENDING=0
 | `KEYS` | 是否有普通键按住，取 0 或 1。即使按住三个普通键也只返回 1 |
 | `PENDING` | 1 表示可能还有未释放的输入，固件会在 USB 可用时尝试清理。0 表示无待处理释放 |
 
-**计时规则**
+**KVM-Hub 的控制权与固件看门狗**
+
+[Go 会话](../internal/kvm/session.go)在控制机管理持有者。租约有效期 1.2 秒，受控长按期间约每 500 ms 发送一次 `KEEP`。人工退出、动作取消和设备中断时会停止旧租约的续期并请求释放。单条 `kvmctl hid` 或 `hidctl` 命令没有这种持续续期。`kvm_release_all` 仅取消当前 MCP 服务的动作，串口的 `RELEASE` 则作用于板子上的所有按键和按钮。
+
+**固件计时规则**
 
 - 普通键、修饰键和鼠标按钮共享一个约 2000 ms 的计时器。成功的键鼠输入和 `KEEP` 都会续期，包括移动、滚动以及重复的 `ABS`。
 - `PING`、`STATUS`、`SIZE` 不续期。停止控制时请显式 `RELEASE`。关闭串口或退出 Python 上下文只关闭连接，板子仍供电时由超时机制兜底。
@@ -194,6 +207,8 @@ OK USB=1 SIZE=1366,768 POS=16396,16405 BUTTONS=1 MODS=2 KEYS=0 PENDING=0
 ## 6. 绝对定位、按钮与滚轮
 
 ### 像素和逻辑坐标
+
+KVM-Hub 的桌面和 MCP 先将采集帧的有效区域映射到 0–32767，再发送 `ABS`。`SIZE=0,0` 不影响该路径。`-active` 使用 `x,y,width,height`，MCP 的 `roi` 使用 `[左,上,右,下]`，右、下边界不包含。原生桌面为 4K 而采集为 1080p 时，MCP 坐标仍取自 1080p 画面。
 
 原点为左上角，X 向右，Y 向下。对宽 W、高 H 的单屏，`MOVE` 要求 `0 ≤ x < W` 且 `0 ≤ y < H`。越界整条拒绝，不会截断到边缘。固件使用以下等价的整数换算。
 

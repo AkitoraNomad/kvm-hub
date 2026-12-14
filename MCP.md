@@ -1,5 +1,17 @@
 # KVM Hub 本地 MCP 使用与验证
 
+[运行入口](README.md#quickstart) · [设备与进程归属](ARCHITECTURE.md#进程与设备归属) · [识别器配置](VISION.md) · [工具表](#工具与坐标) · [故障处理](#输入失败时如何恢复)
+
+## 选择运行方式
+
+| 场景 | 客户端启动命令 | 在哪里设置权限和模型 |
+| --- | --- | --- |
+| 与控制台共享采集 | `./bin/kvm-mcp -connect` | GUI，启动服务前设置。桥接命令仅能带 `-connect` |
+| 独立读取实时画面 | `./bin/kvm-mcp` | 独立进程参数，默认自动选卡、输入关闭、截图关闭 |
+| 只读离线验证 | `./bin/kvm-mcp -image fixture.png` | 独立进程参数。使用完整图片，局部请求传 `roi`，不接受 `-active` 或输入授权 |
+
+`kvm_status` 先看 `video.online`、`video.source`、`video.ocr`、`input` 和 `screenshots`。`input:"off"` 时服务没有控制连接，`usb_ready:false` 不能用于判断 GUI 是否连上了键鼠桥。`-connect` 仅访问本机 Unix 套接字。当前没有通过网络访问采集节点的选项。
+
 ## 建议先从控制台连接
 
 1. 在项目根目录运行 `CGO_ENABLED=1 go build -o bin/ ./cmd/...`。GUI 的区域 OCR 与 MCP 共用[本地识别模型](VISION.md)，优先使用已安装的 PP-OCRv5。独立 MCP 和未安装模型的 GUI 默认使用 Tesseract。用 `tesseract --list-langs` 核对可用的 `chi_sim` 和 `eng`，默认使用已安装的这两种语言。可用 `-ocr chi_sim` 等参数指定语言。缺少引擎或语言包时，状态查询和授权截图仍可用。
@@ -44,6 +56,10 @@
 | `-ide-keys` | 仅独立模式配合 `-input control` 使用，额外授权 Ctrl+B 和 Ctrl+Alt+B，与 `-desktop-keys` 分开授权 |
 | `-desktop-keys` | 仅独立模式配合 `-input control` 启用。允许回车、应用启动器等快捷键以及纯差分观察后的输入。可执行命令，限可信客户端临时使用 |
 
+### 命令行与键盘输入的边界
+
+当前没有在目标机直接执行 PowerShell、Shell 命令或读取文件的 MCP 工具。`kvm_type_text` 只向当前焦点模拟按键，无法返回进程退出码或标准输出。独立控制模式额外授权 `-desktop-keys` 后可发送 Enter 等按键，若焦点落在终端可能执行命令。GUI 的「IDE 跳转键」只额外开放两组跳转键。不要将输入应答当作命令执行结果。
+
 ## 增量读取与等待
 
 1. 首次调用 `kvm_screen`，保存返回的 `revision` 和以 `element_id` 为键的文字表。每个元素附带中心坐标和百分制置信度。识别对象是屏幕中的文字片段，窗口语义尚未推断。
@@ -52,6 +68,12 @@
 4. 输入只能使用最新有效观察的 `frame_id`。元素 ID 按相同文字、类型和相近位置一对一匹配。重复标签或大范围移动时应核对当前位置。单次输入不会接受 `revision` 代替 `frame_id`。条件等待也会更新最新观察。
 
 每个引擎最多保留 4 个区域与布局组合，每个组合保留最新亮度基准及最近 8 个文字版本。换流、版本失效或区域不匹配时，增量查询返回完整替换。最后一个客户端断开会清空观察、缓存和文字版本历史。GUI 中的最近调用由控制台单独管理。首次识别和大面积变化执行整区 OCR。普通模式按 32 像素高的横带检查变化，扩展到相邻文字边界，最多分别刷新两段。更新覆盖一半以上高度、旧结果截断、区域不足 192 像素高或 block 模式时重新识别整区。`kvm_observe` 的 `refreshed` 记录局部刷新范围。
+
+### 选择观察编号
+
+- `revision` 用于 `kvm_changes`，`element_id` 用于指定当前观察中的文字。它们都不能替代 `frame_id`。
+- 输入使用最新观察顶层的 `frame_id`。命中缓存也会发放新编号。只读客户端共享观察历史，并发读取可能让另一个客户端保存的基准失效。
+- 等待重绘或验证跳转时保留动作前的编号。`kvm_wait_change` 可以复用它；`kvm_wait_for` 和 `kvm_wait_symbol` 在等待时可能发布新观察。要连用时，先等待重绘，再验证符号。截图返回的帧号、变化证据里的帧号都不能授权输入。
 
 ## 在 IDE 中阅读代码
 
@@ -64,7 +86,7 @@
 {"frame_id":"动作前的观察编号","roi":[640,100,1680,900],"min_ratio":0.001,"stable_ms":800,"timeout_ms":4000}
 ```
 
-每 100 ms 采样一次。示例要求至少 0.1% 的选区像素变化，再连续 800 ms 没有达到该比例的新变化。重绘会重新计时，回到基准画面会重新等待。小范围改动可能低于阈值，可缩小 ROI 或降低 `min_ratio`。默认阈值为 0，任意可见变化均计入。`stable_ms` 默认为 0，须小于超时时间。
+每 100 ms 采样一次。示例要求至少 0.1% 的选区像素变化，再连续 800 ms 没有达到该比例的新变化。重绘会重新计时，回到基准画面会重新等待。小范围改动可能低于阈值，可缩小 ROI 或降低 `min_ratio`。默认阈值为 0，只要至少一个像素的亮度差绝对值超过 10 就算变化。`stable_ms` 默认为 0，须小于超时时间。
 
 等待成功时设置了稳定期的调用会返回 `stable:true`。这只说明观察期间画面稳定，仍需用 `kvm_read` 核对内容。超时返回 `timed_out:true`，先重新观察，不要重放输入。等待不刷新或恢复一次性输入权限。
 
@@ -158,16 +180,34 @@
 
 资源 `kvm://status` 和 `kvm://observation/latest` 分别返回状态与最近一次完整观察。`kvm_find_elements` 返回筛选结果，最新观察资源保留该次识别的全部文字行。当前元素来自 OCR，没有推断窗口层级或按钮语义。
 
-**动作流程**　先观察或查找，从最新返回值取 `frame_id`。每次观察产生独立编号，输入只能消费一次，有效期 15 秒，等待变化可引用最近 30 秒的观察。截图、等待结果和嵌套的 `change.frame_id` 是采集帧编号，不能用于授权操作。使用观察结果顶层的 `frame_id`。目标需要位于观察区域内，元素置信度至少 0.6。执行前复核流代次、目标区域亮度和全局变化比例。过期、目标变化或范围不符时，应重新观察。服务一次只执行一个动作，起始间隔至少 150 ms，超时 3 秒。
+### 输入失败时如何恢复
+
+每个动作只能消费一次观察，输入有效期从采集时间起计 15 秒。等待变化可引用发布后 30 秒内的最新观察。一次只执行一个动作，起始间隔至少 150 ms，动作上下文超时 3 秒。MCP 先校验观察和画面，再将完整动作交给[本地执行器](internal/backend/local/action.go)。输入失败也可能已经消费了编号。
+
+| 现象 | 检查与恢复 |
+| --- | --- |
+| `expected a confident element …` | 选置信度至少 0.6 的元素，或给出最新 ROI 内的点。二选一。拖动终点也须在该 ROI 内 |
+| `target or screen changed …` | 复核流、尺寸、有效区域和目标。目标区域内有超过亮度容差的变化，或整个有效区域变化超过 2%，都会拒绝。等重绘结束后重新观察 |
+| `video unavailable or stale …` | 检查 `kvm_status`。本地取样要求最近一次采集距今小于 750 ms。静态画面仍会刷新时间戳。采集重开后旧观察失效 |
+| `control unavailable or rate limited` | 查看当前控制者和正在执行的动作。人工操作结束后重新取得授权并观察 |
+| `delivery uncertain` 或连接中断 | 停止发送输入，检查设备、当前焦点与屏幕结果。必要时由人工接管。不要自动重发点击、按键或文本 |
+
+`kvm_release_all` 请求取消本服务正在进行的动作。它不撤销人工控制，也不能撤回已送达目标的按键。
 
 `acknowledged` 表示串口命令应答。`outcome` 区分 `screen_changed`、`no_visible_change` 和 `unknown`。变化可能来自光标、时钟或动画。应再调用观察工具确认业务结果，避免直接重放输入。亮度差分可能漏掉等亮度的颜色变化，也无法判断焦点是否在预期应用。
 
 ## 本地回归
 
 ```bash
-go test ./internal/vision ./internal/mcp ./internal/kvm ./internal/gui
+go build -o bin/ ./cmd/kvm-mcp
+go test ./internal/backend/... ./internal/vision ./internal/mcp ./internal/kvm ./internal/gui
 go test -race ./...
 python3 scripts/mcp_smoke.py -image fixture.png -allow-images
+```
+
+以上使用自备离线图。以下两种方式会读取实时画面，请按是否运行 GUI 选择其一。
+
+```bash
 # 与正在运行的 GUI 共享采集
 python3 scripts/mcp_smoke.py -connect
 # 独立使用采集卡，先关闭 GUI
@@ -175,6 +215,8 @@ python3 scripts/mcp_smoke.py -allow-images
 ```
 
 诊断脚本无输入动作，仅输出计数、状态与耗时。测试私有套接字需要允许创建本地 Unix socket。`TestControlMCP` 使用内存 MCP 客户端、模拟 HID 和随输入变化的模拟画面，验证表单回显、拒绝重复动作、拒绝过期目标以及拖动中途接管。
+
+后端重构后，`TestSampleOnlyBackend` 用只提供状态、取样和整次动作的模拟端点验证整段文本只提交一次。`TestReconnectInvalidatesAction` 覆盖重连后像素和版本号完全相同仍拒绝旧观察的情况。使用 1080p 合成图和 PP-OCR 工作进程的离线回归完成 22 条协议消息，无输入和截图授权。
 
 2026-12-14 在 MS2131 1080p60 与本地 `chi_sim` 上，独立模式一次全帧观察约 515 ms，GUI 共享模式约 517 ms。两次分别完成 14 条和 13 条协议消息，含初始化、枚举、资源读取、观察、查找、静态等待和无效区域检查。独立模式额外验证了局部 PNG。以上为单次联调记录，不能据此推算通用识别准确率。
 

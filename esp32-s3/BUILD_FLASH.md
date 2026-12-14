@@ -2,6 +2,8 @@
 
 适用于项目 `s3_hid`、ESP-IDF v6.1.1、本机 16 MB Flash 双 USB 开发板。命令使用 Linux 和 Bash。串口控制、按键名称及坐标换算见[协议与使用指南](PROTOCOL.md)。
 
+KVM-Hub 的 Go 后端和本地 OCR 更新不要求重刷已兼容的 `s3_hid` 固件。仅使用 [Go 诊断工具](README.md#使用) 时可以跳过 ESP-IDF 安装。本文的固件工程根目录为仓库中的 `esp32-s3/`。
+
 | 目标 | 从哪里开始 | 是否写板 |
 | --- | --- | --- |
 | 直接使用已装好的板子 | 第 7 节，先查询 PING 和 STATUS | 否 |
@@ -56,10 +58,10 @@
 
 ### 2.1 选择工作目录
 
-以下命令假设本机源码位于 `~/rtest`。如果使用发布 ZIP，请解压到一个新的目录，并在该目录执行后续命令。根目录应同时含 `CMakeLists.txt`、`sdkconfig.defaults`、`dependencies.lock` 和 `main/`。只在发布包中提供 `firmware/`，本地构建在 `build/` 生成对应文件。
+从 KVM-Hub 仓库根目录进入固件工程。若单独解压了固件包，直接进入含 `CMakeLists.txt` 和 `main/` 的目录，跳过第一行。仓库的 `firmware/` 保存已校验的预编译镜像，本地重新构建的产物位于 `build/`。
 
 ```bash
-cd ~/rtest
+cd esp32-s3
 pwd
 ls CMakeLists.txt sdkconfig.defaults dependencies.lock main/main.c
 ```
@@ -142,7 +144,7 @@ git -C "$SDK" submodule status --recursive
 
 ## 3. 从源码构建
 
-以下操作不会写入开发板。回到项目根目录，确保已激活 ESP-IDF。
+以下操作不会写入开发板。回到固件工程根目录，确保已激活 ESP-IDF。
 
 ```bash
 idf.py build
@@ -180,13 +182,13 @@ python "$IDF_PATH/components/partition_table/gen_esp32part.py" build/partition_t
 
 ## 4. 上板前测试
 
-从项目根目录运行，主机 GCC 编译的是协议测试程序。测试通过伪终端和内存中的报告记录检查行为，不会发送真实键鼠输入。
+从固件工程根目录运行。主机 GCC 测试使用内存中的报告记录，Python 测试使用 POSIX 伪终端。两者均无需连接开发板。串口测试会通过 `./hidctl` 启动子进程，需确保该解释器安装了 pyserial。缺少依赖时按[虚拟环境步骤](PROTOCOL.md#python-env)设置 `IDF_PYTHON_ENV_PATH`。
 
 ```bash
 mkdir -p build
 gcc -std=gnu17 -Wall -Wextra -Werror -Imain main/protocol.c tests/protocol_test.c -o build/protocol_test
 ./build/protocol_test
-python tests/serial_test.py
+python3 tests/serial_test.py
 ```
 
 预期输出如下。
@@ -202,7 +204,7 @@ PASS serial handshake, batch, error handling, frame validation
 
 ## 5. 确认下载口
 
-连接 CH340 数据口，关闭占用它的 `hidctl`、串口助手、IDE 监视器或后台控制进程。刷写只需 CH340，验证 HID 时再确认原生口也接上了数据线。
+连接 CH340 数据口，关闭占用它的 `hidctl`、串口助手、IDE 监视器、`kvm-hub` 或独立控制模式的 `kvm-mcp`。GUI 中停止 MCP 服务后，桌面进程仍可能持有串口。刷写只需 CH340，验证 HID 时再确认原生口也接上了数据线。
 
 ```bash
 lsusb
@@ -250,7 +252,7 @@ idf.py -p "$PORT" -b 460800 flash
 
 ### 6.2 路径 B · 刷写发布包中的预编译镜像
 
-适用于没有改动源码、希望写入随文档附带版本的情况。要求发布 ZIP 解压后的根目录中有 `firmware/SHA256SUMS`。本地源代码树若仅有 `build/`，可选路径 A，或到 ZIP 的解压目录执行本节。
+适用于恢复仓库随附的预编译版本。先在固件工程根目录核对 [firmware/SHA256SUMS](firmware/SHA256SUMS) 与 [flash_args](firmware/flash_args)。自行修改并重新构建的版本请使用路径 A。
 
 已激活 ESP-IDF 时，可直接使用其 esptool。没有 SDK 的 Linux 电脑也可单独准备刷写环境。
 
@@ -261,7 +263,7 @@ python -m pip install esptool==5.7.0
 python -m esptool version
 ```
 
-从解压根目录运行如下命令。先校验文件，任何校验失败都会在写入前退出子 shell。
+从固件工程根目录运行如下命令。先校验文件，任何校验失败都会在写入前退出子 shell。
 
 ```bash
 PORT=/dev/ttyUSB0
@@ -300,7 +302,7 @@ PORT=/dev/ttyUSB0
 
 ### 7.1 不产生键鼠输入的检查
 
-从项目或解压根目录执行。若仅安装了单独的刷写虚拟环境，可将 `./hidctl` 换为 `python hidctl.py`。
+从固件工程根目录执行。若仅安装了单独的刷写虚拟环境，可将 `./hidctl` 换为 `python hidctl.py`。
 
 ```bash
 PORT=/dev/ttyUSB0

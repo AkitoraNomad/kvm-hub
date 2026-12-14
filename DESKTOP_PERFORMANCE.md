@@ -1,8 +1,18 @@
 # Linux 桌面端性能记录
 
+[架构与帧生命周期](ARCHITECTURE.md) · [识别器推理实测](VISION.md)
+
+| 要回答的问题 | 参考测试 | 测量范围 |
+| --- | --- | --- |
+| 接口重构是否增加本地开销 | [进程内基准](#local) | Go 操作耗时和内存分配 |
+| 原生 Wayland 视频层能节省多少应用 CPU | [桌面端对照](#egl) | 重构前同一 cgo 构建、同一窗口设置的实机对比 |
+| 无 cgo 版本如何取舍去重与限帧 | [兼容版基线](#portable) | 重构前的采集、窗口更新和输入分段测量 |
+
+<a id="local"></a>
+
 ## 2026-12-14 · 本地后端重构对照
 
-在 Intel Core Ultra X7 358H、Linux amd64、Go 1.27.5、MyGo v0.11.1 上，用同一个合成 1920×1080 YUYV 源比较重构前后的进程内操作。基线为 `f54f593`。分别编译测试程序，固定在逻辑 CPU 0、1，前后版本交替运行 9 轮，每项 500 ms。表中为每次操作的中位数。
+在 Intel Core Ultra X7 358H、Linux amd64、Go 1.27.5、MyGo v0.11.1 上，用同一个合成 1920×1080 YUYV 源比较重构前后的进程内操作。基线为 `f54f593`，对照为 `3a56c7a`。分别编译测试程序，固定在逻辑 CPU 0、1，前后版本交替运行 9 轮，每项 500 ms。表中为每次操作的中位数。
 
 | 操作 | 重构前 | 重构后 | 分配字节/次，前 → 后 |
 | --- | ---: | ---: | ---: |
@@ -23,6 +33,10 @@ for pkg in gui kvm; do
   taskset -c 0,1 go test "./internal/$pkg" -run '^$' -bench '^BenchmarkLocal' -benchmem -benchtime 500ms -cpu 2 -count 9
 done
 ```
+
+上述命令按包重复当前版本。要复现两版本交替对照，在各自检出的目录用 `go test -c -o <输出文件> ./internal/gui` 和 `./internal/kvm` 分别生成测试程序。每轮顺序运行基线与对照的两个程序，传入 `-test.run '^$' -test.bench '^BenchmarkLocal' -test.benchtime 500ms -test.cpu 2`，保持相同的 CPU 亲和性。
+
+<a id="egl"></a>
 
 ## 2026-12-14 · Wayland EGL 与 MyGo 全速预览对照
 
@@ -45,8 +59,11 @@ done
 
 ### 复现本轮测试
 
+以下实机命令从仓库根目录执行。先关闭持有采集卡的程序，运行 `./bin/kvmctl devices` 核对视频节点。`/dev/video4` 是历史编号。`-bench` 直接进入定时预览，不启动串口或模型。保存过裁剪或颜色配置时，两组使用相同设置。
+
 ```bash
-CGO_ENABLED=1 go build -o bin/ ./cmd/kvm-hub
+CGO_ENABLED=1 go build -o bin/ ./cmd/kvm-hub ./cmd/kvmctl
+./bin/kvmctl devices
 for mygo_only in true false; do
   ./bin/kvm-hub -device /dev/video4 -width 1920 -height 1080 -fps 60 -format YUYV \
     -window-width 1920 -window-height 1080 -render packed -fit fit \
@@ -55,6 +72,8 @@ done
 ```
 
 确认首组为 `mode=packed`，第二组为 `mode=wayland-egl`。如果两组均为 `packed`，检查原生 Wayland 会话、编译选项和显示设置。以下为前一轮兼容版记录，复现实验时请区分构建方式。
+
+<a id="portable"></a>
 
 ## 2026-12-13 · 无 cgo 桌面端基线
 
@@ -68,16 +87,15 @@ done
 
 | 程序与策略 | 采集帧/s | 位图更新/s | 进程 CPU | P95 | P99 | 峰值 RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 原型复测，连续 | 61.23 | 61.23 | 25.16% | 4.77 ms | 5.45 ms | 209.8 MiB |
 | 桌面端，连续 | 61.27 | 61.27 | 23.74% | 4.19 ms | 6.11 ms | 198.9 MiB |
 | 桌面端，默认去重 | 61.26 | 43.73 | 18.95% | 4.63 ms | 7.67 ms | 280.7 MiB |
 | 桌面端，连续且预览限 30 | 61.29 | 30.02 | 12.48% | 15.54 ms | 16.12 ms | 230.9 MiB |
 
 - 100% CPU 对应一个逻辑核，按进程用户态和内核态 CPU 时间之和除以墙钟时间。峰值 RSS 为进程启动后的高水位。去重组 RSS 较高，单次观察无法判断原因。
 - P95、P99 从有效帧出队后创建帧对象计到更新 MyGo 位图。未计入后续 GPU 绘制、合成、显示扫描或键鼠输入反馈。限帧会增加等待下一次取帧的时间。
-- 四组均未出现序号缺口。默认组累计跳过 559 张相同帧。跳过数和缺口数包含预热期，更新率和分位数只取计时段。去重逐字节比较，保留细小的指针变化。持续运动时可能几乎没有收益。
+- 三组均未出现序号缺口。默认组累计跳过 559 张相同帧。跳过数和缺口数包含预热期，更新率和分位数只取计时段。去重逐字节比较，保留细小的指针变化。持续运动时可能几乎没有收益。
 - 默认窗口 1280×824 另做两组 20 秒短测。连续模式每秒更新 61.28 次，CPU 17.88%，P95 3.18 ms。默认去重每秒更新 24.30 次，CPU 10.63%，P95 3.29 ms。
-- [原型历史记录](MYGO_VIDEO_POC.md)的 26.2% 与本次复测分开记录。各策略只跑一轮，窗口装饰、有效视口、后台负载和源画面存在差异。不能把小幅差值全部归因于减少复制，也不能据此推算嵌入式平台的占用。
+- 各策略仅测一轮，窗口装饰、有效视口、后台负载和源画面会影响结果。嵌入式平台的占用需要在目标板上测量。
 
 ### 核心与输入
 
@@ -93,8 +111,6 @@ CH340 在 /dev/ttyUSB0 上重复打开并读取状态，USB 就绪且没有残�
 CGO_ENABLED=0 go build -o bin/ ./cmd/...
 ./bin/kvmctl probe -device /dev/video4 -duration 30s
 ./bin/kvmctl hid -port /dev/ttyUSB0 -count 50 PING
-(cd poc/mygo-video && CGO_ENABLED=0 go build -tags mygo -o ../../bin/preview .)
-./bin/preview -device /dev/video4 -mode packed -duration 30s
 
 run_preview() {
   ./bin/kvm-hub -device /dev/video4 -window-width 1920 -window-height 1080 \
@@ -104,6 +120,10 @@ run_preview -continuous -preview-fps 0
 run_preview -continuous=false -preview-fps 0
 run_preview -continuous -preview-fps 30
 ```
+
+### 后续实机复测
+
+用 `3a56c7a` 或更新版本、固定的运动画面和相同窗口设置重测。记录实际渲染后端、去重和限帧设置、窗口更新率、P95/P99、应用 CPU、合成器 CPU、GPU 负载与峰值 RSS。另测 GUI 仅显示总览、预览并发 OCR、只读 MCP 三种负载，区分采集、渲染与模型成本。
 
 ### 原定优化顺序
 
