@@ -34,7 +34,7 @@ func run(ctx context.Context) error {
 	relay := flag.Bool("connect", false, "use the running local KVM Hub service; no direct hardware access")
 	offline := flag.String("image", "", "offline PNG or JPEG fixture")
 	provider := ocr.Flags(flag.CommandLine)
-	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle serial device)")
+	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle HID bridge)")
 	images := flag.Bool("allow-images", false, "enable explicit screenshot requests")
 	desktop := flag.Bool("desktop-keys", false, "allow launcher, IDE shortcuts and Enter (can execute commands, requires -input control)")
 	edit := flag.Bool("edit-keys", false, "allow BACKSPACE, DELETE and CTRL Z (requires -input control)")
@@ -74,7 +74,7 @@ func run(ctx context.Context) error {
 		}
 	}
 	if *input != "off" && (*input != "move" && *input != "control" || *offline != "" || cfg.Port == "" || cfg.Port == "off") {
-		return fmt.Errorf("input requires move or control, live capture and a serial port")
+		return fmt.Errorf("input requires move or control, live capture and a serial or BLE bridge")
 	}
 	ocrProvider, closeProvider := provider.Open()
 	defer closeProvider()

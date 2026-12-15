@@ -497,3 +497,64 @@ func TestReadOnlyMCPPreview(t *testing.T) {
 		t.Fatal("read-only service conflicted with local control", err, tt.Texts())
 	}
 }
+
+type pairableBridge struct {
+	*local.Control
+	result chan string
+}
+
+func (b *pairableBridge) PairBLE(ctx context.Context) (string, error) {
+	select {
+	case port := <-b.result:
+		return port, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestBLESettings(t *testing.T) {
+	a, _ := syntheticWindow(t)
+	a.cfg.Port = "/dev/test"
+	a.home, a.ocr = true, sampleOCR{}
+	b := &pairableBridge{a.input.session.(*local.Control), make(chan string, 1)}
+	a.input.session = b
+	tt := ui.NewTester(a.view, 1120, 720)
+	click := func(s string) {
+		t.Helper()
+		if err := tt.Click(s); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	wait := func() {
+		t.Helper()
+		deadline := time.Now().Add(time.Second)
+		for a.pairing != nil && time.Now().Before(deadline) {
+			a.poll()
+			time.Sleep(time.Millisecond)
+		}
+		if a.pairing != nil {
+			t.Fatal("pairing did not finish")
+		}
+		tt.Frame()
+	}
+	click("设备与显示")
+	click("通过串口配对蓝牙")
+	click("取消配对")
+	wait()
+	if a.cfg.Port != a.draft.Port {
+		t.Fatal("cancel switched port")
+	}
+	click("通过串口配对蓝牙")
+	const port = "ble://AA:BB:CC:DD:EE:FF"
+	b.result <- port
+	wait()
+	if a.draft.Port != port || !slices.Contains(a.ports, port) || a.cfg.Port != "/dev/test" || a.input.session != b {
+		t.Fatal("expected BLE draft and unchanged wired session", a.draft.Port, a.cfg.Port, a.ports)
+	}
+	renderTest(t, tt, "ble-settings")
+	click("取消")
+	if a.cfg.Port != "/dev/test" || a.input.session != b {
+		t.Fatal("settings cancellation disconnected bridge")
+	}
+}

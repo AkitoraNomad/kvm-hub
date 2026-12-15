@@ -3,10 +3,12 @@ package gui
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"kvm-hub/internal/backend"
 	"kvm-hub/internal/wayland"
 )
 
@@ -69,6 +71,7 @@ func (a *app) view(c *ui.Context) {
 			ui.Spacer(c)
 			if ui.Button(c, "设备与显示").Disabled(a.timed || a.opening != nil).Clicked() {
 				if a.panel {
+					a.cancelPairing()
 					a.panel = false
 				} else {
 					a.edit()
@@ -145,7 +148,7 @@ func (a *app) view(c *ui.Context) {
 			name := "仅预览"
 			switch {
 			case a.opening != nil:
-				name = "串口连接中"
+				name = "键鼠桥连接中"
 			case st.Err != nil:
 				name = st.Err.Error()
 				color = red
@@ -218,8 +221,28 @@ func (a *app) settings(c *ui.Context) {
 			a.rate = rates[0]
 		}
 		ui.Select(c, &a.rate, rates).Width(78)
-		label(c, "串口")
-		ui.Select(c, &d.Port, a.ports).Width(180)
+	})
+	bar(c).Wrap().Children(func() {
+		label(c, "键鼠连接")
+		ui.Select(c, &d.Port, a.ports).Width(240).Disabled(a.pairing != nil)
+		pairer, ok := a.input.session.(backend.BLEPairer)
+		switch {
+		case a.pairing != nil:
+			label(c, "蓝牙配对中 · 请保持串口连接").TextColor(blue)
+			if ui.Button(c, "取消配对").Clicked() {
+				a.cancelPairing()
+			}
+		case strings.HasPrefix(d.Port, "ble://"):
+			label(c, "蓝牙 LE · 目标侧 USB HID").TextColor(mint)
+		default:
+			canPair := ok && d.Port == a.cfg.Port && d.Port != "" && d.Port != "off" && !(a.listener != nil && a.controlEnabled)
+			if ui.Button(c, "通过串口配对蓝牙").Disabled(!canPair).Clicked() {
+				a.pairBLE(pairer)
+			}
+			if !canPair {
+				label(c, "请先连接串口并停止 MCP 键鼠控制")
+			}
+		}
 	})
 	bar(c).Wrap().Children(func() {
 		label(c, "渲染")
@@ -241,16 +264,17 @@ func (a *app) settings(c *ui.Context) {
 			d.Area = ""
 		}
 		ui.Spacer(c)
-		if ui.Button(c, "刷新设备").Clicked() {
+		if ui.Button(c, "刷新设备").Disabled(a.pairing != nil).Clicked() {
 			a.edit()
 		}
 		if ui.Button(c, "取消").Clicked() {
+			a.cancelPairing()
 			a.panel = false
 		}
 		if a.listener != nil && a.controlEnabled {
 			label(c, "重连将停止 MCP 控制").TextColor(red)
 		}
-		if ui.PrimaryButton(c, "应用并重连").Clicked() {
+		if ui.PrimaryButton(c, "应用并重连").Disabled(a.pairing != nil).Clicked() {
 			a.apply()
 		}
 	})

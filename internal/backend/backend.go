@@ -88,6 +88,12 @@ type Control interface {
 
 // Provider is injected by the executable. GUI settings enumerate the same
 // device owner that opens the streams.
+// BLEPairer is optional. Pairing uses the open wired control channel and
+// returns a port URI without changing the current transport.
+type BLEPairer interface {
+	PairBLE(context.Context) (string, error)
+}
+
 type Provider interface {
 	Devices() []capture.Device
 	Modes(path, format string) []capture.Mode

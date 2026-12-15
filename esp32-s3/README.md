@@ -1,10 +1,10 @@
-# ESP32-S3 双 USB 键鼠桥
+# ESP32-S3 串口与 BLE 双通道键鼠桥
 
 [KVM-Hub 主程序](../README.md) · [设备与控制权](../ARCHITECTURE.md#输入与中断) · [串口命令](PROTOCOL.md) · [构建与刷写](BUILD_FLASH.md)
 
 本目录是独立的 `s3_hid` 固件工程。KVM-Hub 的设备后端重构保留了现有串口协议。已经刷入该固件且状态正常的板子可直接使用。Go 串口驱动无需 ESP-IDF、Python 或 pyserial。Python 参考工具需要 pyserial。
 
-控制端接 CH340（本机 `/dev/ttyUSB0`），目标电脑接 ESP32-S3 原生 USB。
+控制端可接 CH340（本机 `/dev/ttyUSB0`），也可[通过串口首次配对后使用蓝牙 LE](BLE.md)。蓝牙功能需要从当前源码构建并刷写新版固件。`firmware/` 下原有串口镜像保留用于回退。目标电脑始终接 ESP32-S3 原生 USB。
 同一台电脑也可以同时接两个口。原生口运行后由下载模式的串口切换成
 USB HID 键盘和绝对鼠标，共用一个 HID 接口，报告 ID 分别为 1、2。
 板子不会在上电时自动输入。双机连接前应确认所用开发板的 USB 供电隔离设计。

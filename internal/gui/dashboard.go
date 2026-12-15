@@ -75,6 +75,7 @@ func (a *app) stopService() {
 	}
 }
 func (a *app) navigate(desktop bool) {
+	a.cancelPairing()
 	a.input.release()
 	a.preview.clear()
 	a.preview.viewport.Mode = a.cfg.Fit
@@ -169,12 +170,13 @@ func (a *app) overview(c *ui.Context) {
 			label(c, "/").TextColor(faint)
 			ui.Text(c, "控制台").FontSize(15).TextColor(ink)
 			ui.Spacer(c)
-			if ui.Button(c, "区域 OCR").Clicked() {
+			if ui.Button(c, "区域 OCR").Disabled(a.pairing != nil).Clicked() {
 				a.reader = &regionReader{}
 				a.freeze()
 			}
 			if ui.Button(c, "设备与显示").Disabled(a.opening != nil).Clicked() {
 				if a.panel {
+					a.cancelPairing()
 					a.panel = false
 				} else {
 					a.edit()
@@ -213,7 +215,7 @@ func (a *app) overview(c *ui.Context) {
 								if ui.Button(c, "停止服务").Clicked() {
 									a.stopService()
 								}
-							} else if ui.PrimaryButton(c, "启动服务").Clicked() {
+							} else if ui.PrimaryButton(c, "启动服务").Disabled(a.pairing != nil).Clicked() {
 								a.startService()
 							}
 						})

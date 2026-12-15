@@ -12,7 +12,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 ```text
 目标机 HDMI 输出 ──→ USB 视频采集卡 ──→ 控制机 USB 3.x
-目标机 USB 接口  ←── ESP32-S3 原生 USB HID ←── CH340 串口 ←── 控制机 USB
+目标机 USB 接口  ←── ESP32-S3 原生 USB HID ←── CH340 串口或 BLE ←── 控制机
 ```
 
 | 所在端 | 本机验证配置 | 用途 |
@@ -20,6 +20,8 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 | 控制机 | MS2131 USB3.0 UHD，`345f:2131` | 视频节点输出 YUYV 4:2:2，另一个节点仅提供元数据 |
 | 控制机 | CH340，`1a86:7523` | `/dev/ttyUSB0`，115200 8N1，收发 ASCII 命令 |
 | 目标机 | ESP32-S3 原生 USB，`303a:4004` | 接收键盘与绝对鼠标报告 |
+
+控制侧支持[串口配对与 BLE 连接](esp32-s3/BLE.md)。原串口板仍可照常使用。启用蓝牙需刷写新版固件，控制机使用 Linux BlueZ。配对后在「设备与显示」选择键鼠连接，也可以传 `-port ble://AA:BB:CC:DD:EE:FF`。
 
 设备编号可能随插拔变化。分接两台电脑前，按开发板的[接线说明](esp32-s3/PROTOCOL.md#connect)确认双 USB 供电方式。固件构建和刷写见[操作指南](esp32-s3/BUILD_FLASH.md)。
 
@@ -137,7 +139,7 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 | --- | --- |
 | [backend](internal/backend/) 和 [local](internal/backend/local/) | 定义设备、预览、视觉取帧和输入接口。进程内后端管理硬件生命周期和动作执行 |
 | [capture](internal/capture/) | Linux V4L2、设备模式、帧引用计数与最新帧、截图和亮度差分 |
-| [hid](internal/hid/) | CH340 串口、协议校验、状态解析与 US 键盘映射 |
+| [hid](internal/hid/) | CH340 串口、BlueZ 配对与 BLE GATT、协议校验、状态解析与 US 键盘映射 |
 | [kvm](internal/kvm/) | 输入租约、命令排序和合并、失联释放、视口与绝对坐标变换 |
 | [gui](internal/gui/) | MyGo 窗口、纹理、输入事件与性能测量 |
 | [wayland](internal/wayland/) | Linux 桌面原生扩展，处理快捷键抑制和 EGL 视频子表面 |

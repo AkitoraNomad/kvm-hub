@@ -1,5 +1,7 @@
 # ESP32-S3 双 USB 键鼠桥 · 固件源码构建与刷写指南
 
+**双通道版本**　[BLE 配对与使用](BLE.md)需要从当前源码构建，并使用第 6 节路径 A。路径 B 的预编译镜像是原串口版。旧 `sdkconfig` 可能禁用了蓝牙，请先备份移走，再以新版 `sdkconfig.defaults` 生成。
+
 适用于项目 `s3_hid`、ESP-IDF v6.1.1、本机 16 MB Flash 双 USB 开发板。命令使用 Linux 和 Bash。串口控制、按键名称及坐标换算见[协议与使用指南](PROTOCOL.md)。
 
 KVM-Hub 的 Go 后端和本地 OCR 更新不要求重刷已兼容的 `s3_hid` 固件。仅使用 [Go 诊断工具](README.md#使用) 时可以跳过 ESP-IDF 安装。本文的固件工程根目录为仓库中的 `esp32-s3/`。
@@ -71,6 +73,8 @@ ls CMakeLists.txt sdkconfig.defaults dependencies.lock main/main.c
 | [CMakeLists.txt](CMakeLists.txt) | 固定目标 `esp32s3`、启用最小构建、设置项目名 `s3_hid` |
 | [main/CMakeLists.txt](main/CMakeLists.txt) | 注册 C 源码和 UART、计时器、硬件支持依赖 |
 | [main/main.c](main/main.c) | UART 字节接收和分帧、USB 描述符、TinyUSB 回调、传输完成通知、主循环 |
+| [main/radio.c](main/radio.c) | NimBLE GATT、串口配对管理、认证、绑定存储和请求队列 |
+| [main/route.c](main/route.c) | 双通道仲裁、会话序号、断连释放 |
 | [main/protocol.h](main/protocol.h) | 行长度、持有超时、输入状态及发送回调接口 |
 | [main/protocol.c](main/protocol.c) | 命令解析、键位映射、坐标换算、状态转移、超时释放与错误恢复 |
 | [sdkconfig.defaults](sdkconfig.defaults) | 本项目初始 Kconfig 选项 |
@@ -160,6 +164,7 @@ python "$IDF_PATH/components/partition_table/gen_esp32part.py" build/partition_t
 | 配置 | 发布值与原因 |
 | --- | --- |
 | `CONFIG_ESPTOOLPY_FLASHSIZE_16MB` | 启用。镜像针对这块 16 MB 板 |
+| `CONFIG_BT_ENABLED`、`CONFIG_BT_NIMBLE_ENABLED` | 双通道固件启用 NimBLE 外设模式，单连接、单绑定、NVS 持久化 |
 | `CONFIG_TINYUSB_HID_COUNT` | 1。键盘和鼠标共用 HID 接口，通过报告 ID 区分 |
 | `CONFIG_ESP_CONSOLE_NONE`、`CONFIG_ESP_CONSOLE_SECONDARY_NONE` | 启用，避免控制台占用协议端口或混入运行日志 |
 | `CONFIG_BOOTLOADER_LOG_LEVEL_NONE` | 启用，减少引导日志。ROM 复位信息仍可能出现 |
@@ -168,7 +173,7 @@ python "$IDF_PATH/components/partition_table/gen_esp32part.py" build/partition_t
 
 ### 构建产物及偏移
 
-下表记录本次发布值。刷写新构建时，以同一次构建生成的 `build/flash_args` 为准。镜像大小随代码及配置变化。
+下表是 `firmware/` 原串口发布包的大小。双通道版本使用相同分区布局。刷写新构建时，以同一次构建生成的 `build/flash_args` 为准。镜像大小随代码及配置变化。
 
 | 文件，相对于 build 或发布包 firmware 目录 | 起始偏移 | 本次字节数 |
 | --- | --- | ---: |
@@ -188,6 +193,8 @@ python "$IDF_PATH/components/partition_table/gen_esp32part.py" build/partition_t
 mkdir -p build
 gcc -std=gnu17 -Wall -Wextra -Werror -Imain main/protocol.c tests/protocol_test.c -o build/protocol_test
 ./build/protocol_test
+gcc -std=gnu17 -Wall -Wextra -Werror -Imain main/protocol.c main/route.c tests/route_test.c -o build/route_test
+./build/route_test
 python3 tests/serial_test.py
 ```
 
@@ -195,6 +202,7 @@ python3 tests/serial_test.py
 
 ```text
 PASS protocol, coordinates, drag, chords, timeout, USB recovery
+route tests passed
 PASS serial handshake, batch, error handling, frame validation
 ```
 

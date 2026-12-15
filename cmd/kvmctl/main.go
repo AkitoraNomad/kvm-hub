@@ -20,7 +20,7 @@ import (
 	"kvm-hub/internal/settings"
 )
 
-const usage = "kvmctl devices | status | probe [-duration 30s] | snapshot [-o file.png] | hid [-port path] CMD ... | type-us TEXT | test-corners [-port path]"
+const usage = "kvmctl devices | status | probe [-duration 30s] | snapshot [-o file.png] | pair-ble -port /dev/ttyUSB0 | hid [-port path|ble://address] CMD ... | type-us TEXT | test-corners [-port path]"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -53,13 +53,16 @@ func run(ctx context.Context, args []string) error {
 		for _, v := range hid.Ports() {
 			fmt.Println(v, "CH340")
 		}
+		for _, v := range hid.BLEPorts() {
+			fmt.Println(v, "KVM BLE")
+		}
 		return nil
 	}
 	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println(usage)
 		return nil
 	}
-	if !slices.Contains([]string{"status", "probe", "snapshot", "hid", "type-us", "test-corners"}, args[0]) {
+	if !slices.Contains([]string{"status", "probe", "snapshot", "pair-ble", "hid", "type-us", "test-corners"}, args[0]) {
 		return errors.New(usage)
 	}
 	cfg := settings.Defaults(capture.Devices(), hid.DefaultPort())
@@ -133,14 +136,30 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 	}
-	b, e := hid.Open(cfg.Port)
+	if args[0] == "pair-ble" {
+		uart, err := hid.Open(cfg.Port)
+		if err != nil {
+			return err
+		}
+		defer uart.Close()
+		port, err := hid.PairBLE(ctx, uart)
+		if err == nil {
+			fmt.Println(port)
+		}
+		return err
+	}
+	b, e := hid.OpenDevice(cfg.Port)
 	if e != nil {
 		return e
 	}
 	defer b.Close()
-	st, e := hid.ReadStatus(b)
-	if e != nil {
-		return e
+	var st hid.Status
+	// UART management must remain available while BLE owns the HID channel.
+	if args[0] != "hid" || fs.Arg(0) != "BT" {
+		st, e = hid.ReadStatus(b)
+		if e != nil {
+			return e
+		}
 	}
 	switch args[0] {
 	case "status":

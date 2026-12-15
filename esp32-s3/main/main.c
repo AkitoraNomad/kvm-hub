@@ -10,6 +10,7 @@
 #include "tinyusb_default_config.h"
 #include "class/hid/hid_device.h"
 #include "protocol.h"
+#include "radio.h"
 
 #define PORT UART_NUM_0
 #define USB_TIMEOUT_MS 100
@@ -67,7 +68,7 @@ static void on_usb(tinyusb_event_t *event, void *arg)
 
 static int64_t millis(void) { return esp_timer_get_time() / 1000; }
 
-// Only the UART task sends reports. Wait for the host to accept a press before
+// Only the shared USB worker sends reports. Wait for the host to accept a press before
 // submitting its release. Never retry a tap if delivery is uncertain.
 static bool transmit(device_t dev, const input_t *s, int wheel, int pan)
 {
@@ -113,6 +114,8 @@ void app_main(void)
     worker = xTaskGetCurrentTaskHandle();
     start_uart();
     start_usb();
+    radio_init();
+    route_t route = {0};
     bridge_t bridge = {.send = transmit};
     char line[LINE_LIMIT+1], reply[REPLY_LIMIT];
     size_t used = 0;
@@ -120,11 +123,11 @@ void app_main(void)
     int64_t last = 0;
     for (;;) {
         uint8_t c;
-        int count = uart_read_bytes(PORT, &c, 1, pdMS_TO_TICKS(10));
+        int count = uart_read_bytes(PORT, &c, 1, pdMS_TO_TICKS(radio_connected() ? 2 : 10));
         int64_t now = millis();
         if (atomic_exchange(&detached, false)) service(&bridge, false, now);
         bool online = tud_ready();
-        service(&bridge, online, now);
+        radio_poll(&route, &bridge, online, now);
         // Discard a stale/incomplete frame through its next delimiter.
         if (used && now - last > 500) invalid = true;
         if (count != 1) continue;
@@ -133,7 +136,8 @@ void app_main(void)
             if (!used && !invalid) continue;
             line[used] = 0;
             if (invalid) strcpy(reply, "ERR FRAME");
-            else execute(&bridge, line, online, now, reply);
+            else if (!strncmp(line, "BT ", 3)) radio_manage(line, reply);
+            else route_uart(&route, &bridge, line, online, now, reply);
             uart_write_bytes(PORT, reply, strlen(reply));
             uart_write_bytes(PORT, "\n", 1);
             used = 0;

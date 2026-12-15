@@ -56,7 +56,7 @@ func (s *Settings) Flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.Format, "format", c.Format, "YUYV or MJPG")
 	fs.StringVar(&c.Matrix, "matrix", c.Matrix, "auto, 601 or 709")
 	fs.StringVar(&c.Range, "range", c.Range, "auto, limited or full")
-	fs.StringVar(&s.Port, "port", s.Port, "serial path or off")
+	fs.StringVar(&s.Port, "port", s.Port, "serial path, ble://AA:BB:CC:DD:EE:FF or off")
 }
 
 func (s Settings) Active() (image.Rectangle, error) {

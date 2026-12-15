@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,11 @@ type connection struct {
 	err     error
 }
 
+type pairResult struct {
+	port string
+	err  error
+}
+
 type app struct {
 	dashboard
 	display           atomic.Bool
@@ -39,6 +45,8 @@ type app struct {
 	feed              backend.Video
 	cancel            context.CancelFunc
 	opening           chan connection
+	pairing           chan pairResult
+	pairCancel        context.CancelFunc
 	videoDone         chan struct{}
 	saving            chan string
 	reopen            bool
@@ -167,6 +175,7 @@ func (a *app) stopVideo() {
 }
 
 func (a *app) disconnect() {
+	a.cancelPairing()
 	if a.listener != nil && a.controlEnabled {
 		a.stopService()
 	}
@@ -217,7 +226,43 @@ func (a *app) state() kvm.State {
 	return a.input.session.State()
 }
 
+func (a *app) pairBLE(pairer backend.BLEPairer) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.pairCancel = cancel
+	ch := make(chan pairResult, 1)
+	a.pairing = ch
+	a.notice = ""
+	go func() {
+		port, err := pairer.PairBLE(ctx)
+		ch <- pairResult{port, err}
+	}()
+}
+
+func (a *app) cancelPairing() {
+	if a.pairCancel != nil {
+		a.pairCancel()
+		a.pairCancel = nil
+	}
+}
+
 func (a *app) poll() {
+	select {
+	case result := <-a.pairing:
+		a.pairing = nil
+		if a.pairCancel != nil {
+			a.cancelPairing()
+			if result.err != nil {
+				a.notice = "蓝牙配对失败 · " + result.err.Error()
+			} else if a.panel {
+				if !slices.Contains(a.ports, result.port) {
+					a.ports = append(a.ports, result.port)
+				}
+				a.draft.Port = result.port
+				a.notice = "蓝牙已配对，点击「应用并重连」切换连接"
+			}
+		}
+	default:
+	}
 	select {
 	case a.notice = <-a.saving:
 		a.saving = nil
@@ -234,7 +279,7 @@ func (a *app) poll() {
 			a.connect()
 		} else if res.err != nil {
 			a.notice = res.err.Error()
-			if errors.Is(res.err, os.ErrNotExist) {
+			if errors.Is(res.err, os.ErrNotExist) || strings.HasPrefix(a.cfg.Port, "ble://") {
 				a.retryAt = time.Now().Add(3 * time.Second)
 			}
 		} else {

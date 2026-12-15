@@ -1,8 +1,8 @@
-// Package local owns V4L2 and serial devices on this host. It has no GUI,
-// MCP, model or transport dependency.
+// Package local owns V4L2, serial and BLE devices on this host.
 package local
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 
@@ -19,7 +19,7 @@ var _ backend.Provider = Provider{}
 func (Provider) Devices() []capture.Device                { return capture.Devices() }
 func (Provider) Modes(path, format string) []capture.Mode { return capture.Modes(path, format) }
 func (Provider) DefaultPort() string                      { return hid.DefaultPort() }
-func (Provider) Ports() []string                          { return hid.Ports() }
+func (Provider) Ports() []string                          { return append(hid.Ports(), hid.BLEPorts()...) }
 func (Provider) DisplayNode(path string) string {
 	if path == "" {
 		return ""
@@ -33,7 +33,7 @@ func (Provider) DisplayNode(path string) string {
 func (Provider) NewVideo() backend.Video { return &capture.Feed{} }
 
 func (Provider) OpenControl(frames backend.Frames, port string, requireIdle bool) (backend.Control, error) {
-	b, err := hid.Open(port)
+	b, err := hid.OpenDevice(port)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +61,17 @@ type Control struct {
 // NewControl takes ownership of the device. The video source is borrowed.
 func NewControl(frames backend.Frames, dev hid.Device) *Control {
 	return &Control{Session: kvm.NewSession(dev), frames: frames, device: dev}
+}
+
+func (c *Control) PairBLE(ctx context.Context) (string, error) {
+	uart, ok := c.device.(*hid.Bridge)
+	if !ok {
+		return "", errors.New("pairing requires a wired serial port")
+	}
+	if c.State().Lease != 0 {
+		return "", errors.New("release control before pairing")
+	}
+	return hid.PairBLE(ctx, uart)
 }
 
 func (c *Control) Close() {
