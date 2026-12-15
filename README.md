@@ -198,3 +198,7 @@ CGO_ENABLED=1 go test -race ./...
 | 4+ | 嵌入式板级适配、多节点与跨平台扩展 | 计划中 |
 
 各阶段的交付物、依赖关系和验收方法见 [ROADMAP.md](ROADMAP.md)。
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。
