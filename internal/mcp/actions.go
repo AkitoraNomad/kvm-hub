@@ -18,6 +18,7 @@ type controller struct {
 	mu     sync.Mutex
 	closed bool
 	last   time.Time
+	seq    uint64
 	cancel context.CancelFunc
 }
 
@@ -73,8 +74,9 @@ func (g *Gateway) addActions() {
 		return map[string]bool{"release_requested": true}, nil
 	})
 	g.addHoverScan()
-	for _, kind := range []string{"move", "click", "double_click", "right_click"} {
-		tool(g, "kvm_"+kind, "Perform "+kind+" at a freshly observed target. For known text or symbols prefer kvm_wait_for or kvm_wait_symbol. Always re-observe to confirm.", false, func(ctx context.Context, t target) (response, error) {
+	for _, kind := range []backend.ActionKind{backend.ActionMove, backend.ActionClick, backend.ActionDoubleClick, backend.ActionRightClick} {
+		name := string(kind)
+		tool(g, "kvm_"+name, "Perform "+name+" at a freshly observed target. For known text or symbols prefer kvm_wait_for or kvm_wait_symbol. Always re-observe to confirm.", false, func(ctx context.Context, t target) (response, error) {
 			return g.act(ctx, t, backend.Action{Kind: kind})
 		})
 		if g.options.MoveOnly {
@@ -85,13 +87,13 @@ func (g *Gateway) addActions() {
 		if len(d.End) != 2 {
 			return response{}, errors.New("expected end [x,y]")
 		}
-		return g.act(ctx, d.target, backend.Action{Kind: "drag", End: image.Pt(d.End[0], d.End[1])})
+		return g.act(ctx, d.target, backend.Action{Kind: backend.ActionDrag, End: image.Pt(d.End[0], d.End[1])})
 	})
 	tool(g, "kvm_scroll", "Scroll over blank space in the intended pane to avoid hover popups. Supply a nonzero axis. Native scroll accepts a fresh diff. Verify motion and never auto-retry.", false, func(ctx context.Context, s scroll) (response, error) {
 		if s.ShiftWheel && !s.IMERisk {
 			return response{}, errors.New("shift_wheel can toggle the IME; use native scroll or HOME/END unless allow_ime_switch is explicitly set")
 		}
-		a := backend.Action{Kind: "scroll", Horizontal: s.Horizontal, Vertical: s.Vertical, ShiftWheel: s.ShiftWheel}
+		a := backend.Action{Kind: backend.ActionScroll, Horizontal: s.Horizontal, Vertical: s.Vertical, ShiftWheel: s.ShiftWheel}
 		if err := a.ValidateScroll(); err != nil {
 			return response{}, err
 		}
@@ -102,7 +104,7 @@ func (g *Gateway) addActions() {
 		if err != nil {
 			return response{}, err
 		}
-		return g.act(ctx, target{FrameID: a.FrameID, SkipWait: a.SkipWait}, backend.Action{Kind: "type", Text: text})
+		return g.act(ctx, target{FrameID: a.FrameID, SkipWait: a.SkipWait}, backend.Action{Kind: backend.ActionType, Text: text})
 	})
 	desc := "TAB, SHIFT TAB, ESC, CTRL A, arrows, HOME, END, PAGEUP, PAGEDOWN."
 	if g.options.IDEKeys {
@@ -140,7 +142,7 @@ func (g *Gateway) addActions() {
 		default:
 			return response{}, errors.New("not an allowed navigation chord")
 		}
-		return g.act(ctx, target{FrameID: a.FrameID, SkipWait: a.SkipWait}, backend.Action{Kind: "key", Keys: keys})
+		return g.act(ctx, target{FrameID: a.FrameID, SkipWait: a.SkipWait}, backend.Action{Kind: backend.ActionKey, Keys: keys})
 	})
 }
 
@@ -217,13 +219,13 @@ func (g *Gateway) begin(parent context.Context, timeout time.Duration) (context.
 }
 
 func diffNavigation(a backend.Action) bool {
-	return a.Kind == "move" || a.Kind == "scroll" && !a.ShiftWheel || a.Kind == "key" && a.Keys == "ESC"
+	return a.Kind == backend.ActionMove || a.Kind == backend.ActionScroll && !a.ShiftWheel || a.Kind == backend.ActionKey && a.Keys == "ESC"
 }
 
 // Capture can widen a caret and leave gaps along its edges. Require a
 // vertical shape and at least one changed pixel per row on average.
 func caretBlink(change vision.Change, a backend.Action, area image.Rectangle) bool {
-	if a.Kind != "key" {
+	if a.Kind != backend.ActionKey {
 		return false
 	}
 	switch a.Keys {
@@ -252,12 +254,12 @@ func (g *Gateway) act(parent context.Context, t target, a backend.Action) (respo
 		return res, errors.New("diff allows only move, native scroll and ESC without desktop key permission")
 	}
 	r := o.Active.Rect()
-	if a.Kind != "type" && a.Kind != "key" {
+	if a.Kind != backend.ActionType && a.Kind != backend.ActionKey {
 		a.Point, r, e = point(o, t)
 		if e != nil {
 			return res, e
 		}
-		if a.Kind == "drag" {
+		if a.Kind == backend.ActionDrag {
 			q := a.End
 			if !q.In(o.ROI.Rect()) {
 				return res, errors.New("drag destination outside observation")
@@ -306,9 +308,11 @@ func sameStream(a, b vision.Sample) bool {
 
 func (g *Gateway) perform(ctx context.Context, current vision.Sample, a backend.Action) error {
 	a.Stamp = current.Stamp()
-	a.CheckedAt = current.At
 	a.Size = current.Gray.Bounds().Size()
 	a.Active = current.Active
+	if a.Principal == "" {
+		a.Principal = "mcp"
+	}
 
 	// Count each dispatch, including scan moves and uncertain deliveries.
 	// Preflight failures never reach the backend or start a new interval.
@@ -319,6 +323,8 @@ func (g *Gateway) perform(ctx context.Context, current vision.Sample, a backend.
 		return err
 	}
 	c.last = time.Now()
+	c.seq++
+	a.Seq = c.seq
 	c.mu.Unlock()
 	return g.options.Input.Perform(ctx, a)
 }

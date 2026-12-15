@@ -45,7 +45,15 @@ func setup(t *testing.T) (*fixture, *Control, backend.Action) {
 	if !c.State().Ready {
 		t.Fatal(c.State())
 	}
-	a := backend.Action{Kind: "drag", Stamp: f.stats.Stamp, CheckedAt: f.stats.Last, Size: image.Pt(64, 32), Active: image.Rect(2, 2, 62, 30), Point: image.Pt(2, 2), End: image.Pt(61, 29)}
+	a := backend.Action{
+		Kind:      backend.ActionDrag,
+		Principal: "desktop-mcp",
+		Stamp:     f.stats.Stamp,
+		Size:      image.Pt(64, 32),
+		Active:    image.Rect(2, 2, 62, 30),
+		Point:     image.Pt(2, 2),
+		End:       image.Pt(61, 29),
+	}
 	return f, c, a
 }
 
@@ -53,23 +61,37 @@ func TestRejectInvalidActionBeforeLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, c, a := setup(t)
 		defer c.Close()
-		for _, change := range []func(*backend.Action){
-			func(a *backend.Action) { a.Stamp.Generation++ },
-			func(a *backend.Action) { a.Stamp.Version++ },
-			func(a *backend.Action) { a.Size.X++ },
-			func(a *backend.Action) { a.CheckedAt = a.CheckedAt.Add(-time.Second) },
-			func(a *backend.Action) { a.CheckedAt = a.CheckedAt.Add(time.Second) },
-			func(a *backend.Action) { a.End.X = 62 },
-			func(a *backend.Action) { a.Kind = "type"; a.Text = "a\n" },
-			func(a *backend.Action) { a.Kind = "scroll"; a.Horizontal = 11 },
-			func(a *backend.Action) { a.Kind = "scroll"; a.Vertical = 1; a.Horizontal = 1; a.ShiftWheel = true },
-		} {
+		cases := []struct {
+			mutate func(*backend.Action)
+			code   backend.ErrorCode
+		}{
+			{func(a *backend.Action) { a.Stamp.Generation++ }, backend.ErrStaleFrame},
+			{func(a *backend.Action) { a.Stamp.Version++ }, backend.ErrStaleFrame},
+			{func(a *backend.Action) { a.Size.X++ }, backend.ErrStaleFrame},
+			{func(a *backend.Action) { a.MaxAge = -time.Millisecond }, backend.ErrInvalidInput},
+			{func(a *backend.Action) { a.End.X = 62 }, backend.ErrInvalidInput},
+			{func(a *backend.Action) { a.Kind = "bogus" }, backend.ErrInvalidInput},
+			{func(a *backend.Action) { a.Kind = backend.ActionType; a.Text = "a\n" }, backend.ErrInvalidInput},
+			{func(a *backend.Action) { a.Kind = backend.ActionScroll; a.Horizontal = 11 }, backend.ErrInvalidInput},
+			{func(a *backend.Action) { a.Kind = backend.ActionScroll; a.Vertical = 1; a.Horizontal = 1; a.ShiftWheel = true }, backend.ErrInvalidInput},
+		}
+		for _, tc := range cases {
 			b := a
-			change(&b)
-			if err := c.Perform(t.Context(), b); err == nil {
-				t.Fatalf("accepted %+v", b)
+			tc.mutate(&b)
+			err := c.Perform(t.Context(), b)
+			if err == nil || !backend.IsCode(err, tc.code) || !backend.SafeToRetry(err) {
+				t.Fatalf("expected code %s for %+v, got %v", tc.code, b, err)
 			}
 		}
+		// Node-clock freshness limit: frame aged beyond MaxAge must fail as StaleFrame.
+		f.stats.Last = time.Now().Add(-300 * time.Millisecond)
+		b := a
+		b.MaxAge = 200 * time.Millisecond
+		if err := c.Perform(t.Context(), b); !backend.IsCode(err, backend.ErrStaleFrame) {
+			t.Fatalf("expected StaleFrame for exceeded MaxAge, got %v", err)
+		}
+		f.stats.Last = time.Now()
+
 		synctest.Wait()
 		if len(f.lines) != 0 {
 			t.Fatal(f.lines)
@@ -78,8 +100,34 @@ func TestRejectInvalidActionBeforeLease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.Perform(t.Context(), a); err == nil || c.State().Lease != id {
-			t.Fatal("manual lease disturbed")
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrControlBusy) || c.State().Lease != id {
+			t.Fatalf("manual lease disturbed or wrong error: %v", err)
+		}
+	})
+}
+
+func TestActionSequenceDeduplication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, c, a := setup(t)
+		defer c.Close()
+		a.Kind = backend.ActionMove
+		a.Seq = 10
+		if err := c.Perform(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		// Duplicate and older sequences for the same principal must be rejected.
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrStaleFrame) {
+			t.Fatalf("expected StaleFrame for duplicate seq, got %v", err)
+		}
+		a.Seq = 9
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrStaleFrame) {
+			t.Fatalf("expected StaleFrame for older seq, got %v", err)
+		}
+		// Higher sequence succeeds.
+		a.Seq = 11
+		if err := c.Perform(t.Context(), a); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -106,6 +154,9 @@ func TestDragInterrupted(t *testing.T) {
 				if err == nil || c.State().Lease != 0 || !slices.Equal(f.lines, []string{"ABS 0 0", "DOWN LEFT", "RELEASE"}) {
 					t.Fatal(err, c.State(), f.lines)
 				}
+				if name != "cancel" && (!backend.IsCode(err, backend.ErrDeliveryUncertain) || backend.SafeToRetry(err)) {
+					t.Fatalf("expected non-retryable DeliveryUncertain, got %v", err)
+				}
 				c.Close()
 				if !f.closed {
 					t.Fatal("device not closed")
@@ -126,7 +177,7 @@ func TestCompleteGesture(t *testing.T) {
 		if len(f.lines) != 16 || !slices.Equal(f.lines[13:], []string{"ABS 32767 32767", "UP LEFT", "RELEASE"}) {
 			t.Fatal(f.lines)
 		}
-		a.Kind, a.Text = "type", "aB"
+		a.Kind, a.Text = backend.ActionType, "aB"
 		if err := c.Perform(t.Context(), a); err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +192,7 @@ func TestShiftWheelInterrupted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, c, a := setup(t)
 		defer c.Close()
-		a.Kind, a.ShiftWheel, a.Horizontal = "scroll", true, -4
+		a.Kind, a.ShiftWheel, a.Horizontal = backend.ActionScroll, true, -4
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		f.onDown = cancel

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 
 	"kvm-hub/internal/backend"
 	"kvm-hub/internal/capture"
@@ -44,7 +45,7 @@ func (Provider) OpenControl(frames backend.Frames, port string, requireIdle bool
 			if err != nil {
 				return nil, err
 			}
-			return nil, errors.New("USB not ready or input already held")
+			return nil, &backend.Error{Code: backend.ErrControlBusy, Message: "USB not ready or input already held"}
 		}
 	}
 	return NewControl(frames, b), nil
@@ -54,13 +55,31 @@ func (Provider) OpenControl(frames backend.Frames, port string, requireIdle bool
 // queue and does not go through the higher-level action executor.
 type Control struct {
 	*kvm.Session
-	frames backend.Frames
-	device hid.Device
+	frames  backend.Frames
+	device  hid.Device
+	seqMu   sync.Mutex
+	lastSeq map[string]uint64
 }
 
 // NewControl takes ownership of the device. The video source is borrowed.
 func NewControl(frames backend.Frames, dev hid.Device) *Control {
 	return &Control{Session: kvm.NewSession(dev), frames: frames, device: dev}
+}
+
+func (c *Control) checkSeq(principal string, seq uint64) error {
+	if seq == 0 {
+		return nil
+	}
+	c.seqMu.Lock()
+	defer c.seqMu.Unlock()
+	if c.lastSeq == nil {
+		c.lastSeq = make(map[string]uint64, 2)
+	}
+	if seq <= c.lastSeq[principal] {
+		return &backend.Error{Code: backend.ErrStaleFrame, Message: "duplicate or out-of-order action sequence"}
+	}
+	c.lastSeq[principal] = seq
+	return nil
 }
 
 func (c *Control) PairBLE(ctx context.Context) (string, bool, error) {
@@ -69,7 +88,7 @@ func (c *Control) PairBLE(ctx context.Context) (string, bool, error) {
 		return "", false, errors.New("pairing requires a wired serial port")
 	}
 	if c.State().Lease != 0 {
-		return "", false, errors.New("release control before pairing")
+		return "", false, &backend.Error{Code: backend.ErrControlBusy, Message: "release control before pairing"}
 	}
 	return hid.PairBLE(ctx, uart)
 }

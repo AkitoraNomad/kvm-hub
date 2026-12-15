@@ -99,7 +99,7 @@ func (g *Gateway) hoverScan(parent context.Context, req hoverRequest) (hoverResu
 		if scanChanged(base, before, mask) || iconChanged(base, before, p, r, previous) {
 			return out, errors.New("target or screen changed, observe again")
 		}
-		if err := g.perform(ctx, before, backend.Action{Kind: "move", Point: p}); err != nil {
+		if err := g.perform(ctx, before, backend.Action{Kind: backend.ActionMove, Point: p}); err != nil {
 			return out, err
 		}
 		select {

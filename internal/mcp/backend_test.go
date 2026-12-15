@@ -50,12 +50,12 @@ func TestSampleOnlyBackend(t *testing.T) {
 	}
 	origin := e.stamp
 	const text = "a complete action"
-	res, err := g.act(ctx, target{FrameID: obs.ID}, backend.Action{Kind: "type", Text: text})
+	res, err := g.act(ctx, target{FrameID: obs.ID}, backend.Action{Kind: backend.ActionType, Text: text})
 	if err != nil || !res.Acknowledged || !res.Evidence.Changed || len(e.requests) != 1 || e.reads != 2 {
 		t.Fatal(res, err, e)
 	}
 	a := e.requests[0]
-	if a.Stamp != origin || a.Size != image.Pt(64, 32) || a.Active != obs.Active.Rect() || a.Text != text || a.Kind != "type" || a.CheckedAt.IsZero() {
+	if a.Stamp != origin || a.Size != image.Pt(64, 32) || a.Active != obs.Active.Rect() || a.Text != text || a.Kind != backend.ActionType || a.Principal != "mcp" || a.Seq != 1 {
 		t.Fatal(a)
 	}
 }

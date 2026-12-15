@@ -2,7 +2,6 @@ package local
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"strings"
@@ -17,15 +16,22 @@ import (
 // Expand at the hardware owner. One text/drag request can contain many
 // serial transactions, but never requires a round trip per key or step.
 func commands(a backend.Action) ([]string, error) {
-	if a.Kind == "type" {
-		if len(a.Text) == 0 || len(a.Text) > backend.MaxText || strings.ContainsAny(a.Text, "\r\n\t") {
-			return nil, errors.New("invalid typed text")
-		}
-		return hid.ASCII(a.Text)
+	if !a.Kind.Valid() {
+		return nil, &backend.Error{Code: backend.ErrInvalidInput, Message: "unknown action"}
 	}
-	if a.Kind == "key" {
+	if a.Kind == backend.ActionType {
+		if len(a.Text) == 0 || len(a.Text) > backend.MaxText || strings.ContainsAny(a.Text, "\r\n\t") {
+			return nil, &backend.Error{Code: backend.ErrInvalidInput, Message: "invalid typed text"}
+		}
+		cmds, err := hid.ASCII(a.Text)
+		if err != nil {
+			return nil, &backend.Error{Code: backend.ErrInvalidInput, Message: err.Error(), Err: err}
+		}
+		return cmds, nil
+	}
+	if a.Kind == backend.ActionKey {
 		if a.Keys == "" {
-			return nil, errors.New("missing chord")
+			return nil, &backend.Error{Code: backend.ErrInvalidInput, Message: "missing chord"}
 		}
 		return []string{"KEY " + a.Keys}, nil
 	}
@@ -39,14 +45,14 @@ func commands(a backend.Action) ([]string, error) {
 	}
 	cmds := []string{move(a.Point)}
 	switch a.Kind {
-	case "move":
-	case "click":
+	case backend.ActionMove:
+	case backend.ActionClick:
 		cmds = append(cmds, "CLICK LEFT")
-	case "double_click":
+	case backend.ActionDoubleClick:
 		cmds = append(cmds, "CLICK LEFT", "CLICK LEFT")
-	case "right_click":
+	case backend.ActionRightClick:
 		cmds = append(cmds, "CLICK RIGHT")
-	case "scroll":
+	case backend.ActionScroll:
 		if err := a.ValidateScroll(); err != nil {
 			return nil, err
 		}
@@ -57,18 +63,18 @@ func commands(a backend.Action) ([]string, error) {
 		} else {
 			cmds = append(cmds, fmt.Sprintf("WHEEL %d %d", a.Vertical, a.Horizontal))
 		}
-	case "drag":
+	case backend.ActionDrag:
 		cmds = append(cmds, "DOWN LEFT")
 		for step := 1; step <= 12; step++ {
 			cmds = append(cmds, move(a.Point.Add(a.End.Sub(a.Point).Mul(step).Div(12))))
 		}
 		cmds = append(cmds, "UP LEFT")
 	default:
-		return nil, errors.New("unknown action")
+		return nil, &backend.Error{Code: backend.ErrInvalidInput, Message: "unknown action"}
 	}
 	for _, cmd := range cmds {
 		if cmd == "" {
-			return nil, errors.New("invalid absolute coordinate")
+			return nil, &backend.Error{Code: backend.ErrInvalidInput, Message: "invalid absolute coordinate"}
 		}
 	}
 	return cmds, nil
@@ -79,33 +85,52 @@ func (c *Control) validVideo(a backend.Action) bool {
 		return false
 	}
 	st, err := c.frames.Status()
-	return err == nil && st.Generation == a.Stamp.Generation && st.Version >= a.Stamp.Version &&
-		st.Width == a.Size.X && st.Height == a.Size.Y && capture.Fresh(st.Last)
+	if err != nil || st.Generation != a.Stamp.Generation || st.Version < a.Stamp.Version ||
+		st.Width != a.Size.X || st.Height != a.Size.Y || !capture.Fresh(st.Last) {
+		return false
+	}
+	if a.MaxAge > 0 {
+		age := time.Since(st.Last)
+		if age < 0 || age > a.MaxAge {
+			return false
+		}
+	}
+	return true
 }
 
 // Perform is synchronous. The caller already checked any visual preconditions.
-// A disconnected or replaced feed must not execute the tail of an action.
+// Freshness is validated strictly against the node's own clock, and a
+// disconnected or replaced feed never executes the tail of an action.
 func (c *Control) Perform(ctx context.Context, a backend.Action) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if a.Stamp.Generation == 0 || a.Stamp.Version == 0 || !capture.Fresh(a.CheckedAt) ||
-		a.Active.Dx() < 2 || a.Active.Dy() < 2 || !a.Active.In(image.Rectangle{Max: a.Size}) || !c.validVideo(a) {
-		return errors.New("video unavailable or stale, observe again")
+	if a.MaxAge < 0 || a.Active.Dx() < 2 || a.Active.Dy() < 2 || !a.Active.In(image.Rectangle{Max: a.Size}) {
+		return &backend.Error{Code: backend.ErrInvalidInput, Message: "invalid action bounds or freshness limit"}
+	}
+	if a.Stamp.Generation == 0 || a.Stamp.Version == 0 || !c.validVideo(a) {
+		return &backend.Error{Code: backend.ErrStaleFrame, Message: "video unavailable or stale, observe again"}
 	}
 	cmds, err := commands(a)
 	if err != nil {
 		return err
 	}
-	id, err := c.Acquire("mcp")
-	if err != nil {
+	principal := a.Principal
+	if principal == "" {
+		principal = "mcp"
+	}
+	if err := c.checkSeq(principal, a.Seq); err != nil {
 		return err
+	}
+	id, err := c.Acquire(principal)
+	if err != nil {
+		return &backend.Error{Code: backend.ErrControlBusy, Message: err.Error(), Err: err}
 	}
 	defer c.ReleaseLease(id)
 	for i, cmd := range cmds {
-		if a.Kind == "double_click" && i == 2 || a.Kind == "drag" && i >= 2 {
+		if a.Kind == backend.ActionDoubleClick && i == 2 || a.Kind == backend.ActionDrag && i >= 2 {
 			pause := 15 * time.Millisecond
-			if a.Kind == "double_click" {
+			if a.Kind == backend.ActionDoubleClick {
 				pause = 65 * time.Millisecond
 			}
 			select {
@@ -115,13 +140,13 @@ func (c *Control) Perform(ctx context.Context, a backend.Action) error {
 			}
 		}
 		if !c.validVideo(a) {
-			return errors.New("video interrupted, delivery uncertain; do not retry")
+			return &backend.Error{Code: backend.ErrDeliveryUncertain, Message: "video interrupted, delivery uncertain; do not retry"}
 		}
 		if !c.Heartbeat(id) {
-			return errors.New("control revoked, do not retry")
+			return &backend.Error{Code: backend.ErrLeaseRevoked, Message: "control revoked, do not retry"}
 		}
 		if err := c.Execute(ctx, id, cmd); err != nil {
-			return errors.New("input interrupted, delivery uncertain; do not retry")
+			return &backend.Error{Code: backend.ErrDeliveryUncertain, Message: "input interrupted, delivery uncertain; do not retry", Err: err}
 		}
 	}
 	return nil
