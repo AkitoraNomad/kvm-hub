@@ -21,6 +21,7 @@ const (
 )
 
 var (
+	lineNumber = regexp.MustCompile(`^[ \t]*[0-9]{1,8}:[ \t]+`)
 	identifier = regexp.MustCompile(`^` + id + `$`)
 	filename   = regexp.MustCompile(`^` + id + `\.java$`)
 	annotation = regexp.MustCompile(`^@` + qualified + `(?:\([^()]*\))?\s+`)
@@ -101,6 +102,9 @@ func Java(line string) Declaration {
 // OutlineLine allows narrowly scoped OCR repairs for summaries only.
 // A guessed return type or closing parenthesis is never navigation evidence.
 func OutlineLine(line string) (Declaration, bool) {
+	// Numbered listings use a decimal prefix. Strip it only for the summary,
+	// never when matching a navigation target or reporting the raw OCR.
+	line = lineNumber.ReplaceAllString(line, "")
 	d := Java(line)
 	if d.Kind != "" || len(line) > 2048 || strings.ContainsAny(line, "\r\n{}=") {
 		return d, false

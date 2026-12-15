@@ -10,6 +10,7 @@ import (
 )
 
 type codeRequest struct {
+	WindowArgs
 	ROI     []int  `json:"roi,omitempty" jsonschema:"Editor text only, [left,top,right,bottom]. Exclude line numbers and side panels."`
 	Section string `json:"section,omitempty" jsonschema:"all (default), types, methods or dependencies (imports and explicit fields)"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum total declarations. Default 40, maximum 256."`
@@ -146,7 +147,7 @@ func (g *Gateway) addCode() {
 		if a.Limit < 1 || a.Limit > 256 {
 			return outline{}, errors.New("limit must be 1..256")
 		}
-		o, err := g.engine.Read(ctx, a.ROI, "block")
+		o, err := g.readRegion(ctx, a.WindowArgs, a.ROI, "block")
 		if err != nil {
 			return outline{}, err
 		}

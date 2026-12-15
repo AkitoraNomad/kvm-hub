@@ -33,6 +33,30 @@ KVM_OCR_DEVICE=NPU python3 scripts/mcp_smoke.py -image fixture.png -ocr-worker .
 
 [下载脚本](scripts/fetch_ocr_models.py)固定 [RapidOCR 模型目录](https://www.modelscope.cn/models/RapidAI/RapidOCR/files) v3.10.0 的移动端 ONNX 检测、识别和字典，以及可选的 [Tesseract 英文数据](https://github.com/tesseract-ocr/tessdata_fast)。下载后以 SHA-256 校验。模型不入 Git。工作进程从本地读取模型，关闭 OpenVINO 遥测，不做在线推理。
 
+<a id="desktop"></a>
+
+## 桌面布局与窗口 OCR
+
+[`kvm_desktop`](MCP.md#desktop) 按需分析工作站上的亮度图。独立的 Go 检测器利用关闭和最小化按钮、边框及滚动条推断窗口范围。视觉引擎对候选标题小区域做 OCR，按窗口读取时在同一帧复核布局并裁剪正文。相同帧复用布局，新帧重新检查几何，标题像素和位置未变时可复用标题 OCR。只保留最近一个布局及其取样，最后一个客户端断开后清空。直接按坐标读图不运行窗口检测。
+
+PP-OCR 的模型适配器负责文本框检测和文字行推理。`TextPipeline` 在 worker 入口组合可选的 `console_ocr.read_console` 与通用处理。点阵匹配和等宽行列分割仅通过回调请求文字行识别，不依赖 OpenVINO。GUI 内嵌模块使用独立的 Python 命名空间。标题字符串不控制识别器选择。
+
+### 离线窗口复测
+
+以下两张本地截图用于开发和校准。分别启动两个独立的 `-image` 会话，对照按窗口读取和手选正文 `block` 读取。脚本检查窗口边界、正文一致性、重复读取缓存及部分可见窗口的正文拒绝行为，只输出统计。将环境变量指向本地图片，截图不随仓库分发。
+
+```bash
+python3 scripts/bench_desktop.py "$MAXIMIZED_PNG" --title 'Windows PowerShell' --roi 0 23 1903 1040
+python3 scripts/bench_desktop.py "$OVERLAP_PNG" --title 'Windows PowerShell' --roi 139 170 1099 953
+```
+
+| 画面 | 窗口或片段数 | PowerShell 正文边界 | 文字行数 | 与手选区域比较 |
+| --- | ---: | --- | ---: | --- |
+| 最大化 | 1 | `[0,23,1903,1040]` | 48 | 逐字一致 |
+| 浮动与遮挡 | 4 | `[139,170,1099,953]` | 42 | 逐字一致 |
+
+两次读取均排除了任务栏和滚动条。第二张图中两个标题无法可靠提取，两个非重叠的前景窗口无法判定相互层级。输出一致仅验证区域选择及调用链，不能代替独立的字符正确率、窗口检出率或实机噪声测试。
+
 <a id="pwsh"></a>
 
 ## PowerShell 小字与分行

@@ -91,3 +91,18 @@ func TestOCRDistanceLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestNumberedOutline(t *testing.T) {
+	const line = "  42:    public class Example {"
+	if d, inferred := OutlineLine(line); d.Kind != "type" || d.Name != "Example" || inferred {
+		t.Fatal(d)
+	}
+	if Java(line).Kind != "" {
+		t.Fatal("numbered listing became a navigation target")
+	}
+	for _, raw := range []string{"4:class Example {", "abc: class Example {", "3: // class Example {"} {
+		if d, _ := OutlineLine(raw); d.Kind != "" {
+			t.Fatal(d)
+		}
+	}
+}

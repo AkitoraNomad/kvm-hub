@@ -2,7 +2,7 @@
 
 [运行入口](README.md#quickstart) · [MCP 权限与调用](MCP.md) · [识别器接入](VISION.md) · [性能对照](DESKTOP_PERFORMANCE.md) · [路线图](ROADMAP.md)
 
-本文对应设备后端重构 `3a56c7a`。现有进程都运行在控制机上。目标机只接收 USB 键鼠报告并输出 HDMI 视频，无需部署代理。`backend` 描述进程内 Go 接口，当前实现为 `local.Provider`。
+现有进程都运行在控制机上。目标机只接收 USB 键鼠报告并输出 HDMI 视频，无需部署代理。`backend` 描述进程内 Go 接口，当前实现为 `local.Provider`。
 
 ## 进程与设备归属
 
@@ -19,6 +19,7 @@
 控制机
   V4L2 → capture.Feed ┬─ Video.Latest → MyGo / Wayland EGL
                       └─ Frames.Sample → vision.Engine → OCR 提供方
+                                           ├─ layout.Provider → 窗口区域与标题候选
                                            ├─ GUI 区域 OCR（定格）
                                            └─ MCP 观察、复核和变化证据
 
@@ -37,6 +38,7 @@
 | `backend.Frames` | [视觉引擎](internal/vision/observe.go) | `Status` 读取本地缓存，`Sample` 按需交付独立像素及其时间和版本。识别器不持有驱动缓冲区 |
 | `backend.Manual` | [GUI 输入](internal/gui/input.go) | 使用控制租约和原有事件队列。只合并相邻移动，按下、松开和滚轮保持顺序 |
 | `backend.Actions` | [MCP](internal/mcp/actions.go) | 一次提交一个动作，设备侧分步执行并释放本次租约。结果不确定时不重发 |
+| [`layout.Provider`](internal/layout/windows.go) | [视觉引擎](internal/vision/desktop.go) | 接收只读亮度图和有效区域，返回几何候选。可用 `vision.NewWithLayout` 注入检测器，无需依赖 OCR、MCP 或采集设备 |
 | `vision.PerceptionProvider` | 视觉引擎 | 按选区识别并返回整帧坐标。可选 `BlockProvider` 处理密集文本。进程外协议见 [VISION.md](VISION.md#自定义工作进程协议-v1) |
 
 ### 预览与取帧

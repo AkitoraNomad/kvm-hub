@@ -18,6 +18,7 @@ import (
 
 	"kvm-hub/internal/backend"
 	"kvm-hub/internal/capture"
+	"kvm-hub/internal/layout"
 )
 
 type Box [4]int
@@ -97,6 +98,9 @@ type record struct {
 	issued time.Time
 }
 type Engine struct {
+	detector             layout.Provider
+	desktop              *desktopRecord
+	layoutSerial         uint64
 	feed                 backend.Frames
 	still                image.Image
 	immutableStill       bool
@@ -116,7 +120,7 @@ type Engine struct {
 func New(feed backend.Frames, active image.Rectangle, provider PerceptionProvider) *Engine {
 	var seed [8]byte
 	rand.Read(seed[:])
-	return &Engine{feed: feed, active: active, provider: provider, prefix: hex.EncodeToString(seed[:]), slots: make(chan struct{}, 3), ocr: make(chan struct{}, 1)}
+	return &Engine{detector: layout.Windows{}, feed: feed, active: active, provider: provider, prefix: hex.EncodeToString(seed[:]), slots: make(chan struct{}, 3), ocr: make(chan struct{}, 1)}
 }
 
 const maxPixels = capture.MaxSamplePixels
@@ -262,7 +266,7 @@ func (v *Engine) Freeze() (*Engine, image.Image, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	frozen := New(nil, s.Active, v.provider)
+	frozen := NewWithLayout(nil, s.Active, v.provider, v.detector)
 	frozen.still = img
 	frozen.immutableStill = true
 	return frozen, img, nil
@@ -349,6 +353,10 @@ func darkRegion(g *image.Gray, r image.Rectangle) bool {
 
 // Read issues a fresh observation even when no recognition is requested.
 func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation, error) {
+	return v.readRegion(ctx, roi, mode, nil)
+}
+
+func (v *Engine) readRegion(ctx context.Context, roi []int, mode string, sel *layout.Selection) (Observation, error) {
 	if mode != "" && mode != "block" && mode != "diff" {
 		return Observation{}, errors.New("expected default, block or diff mode")
 	}
@@ -362,9 +370,31 @@ func (v *Engine) Read(ctx context.Context, roi []int, mode string) (Observation,
 	epoch := v.epoch
 	v.mu.RUnlock()
 	prev := v.current()
-	s, err := v.snapshot(ctx, prev)
+	baseline := prev
+	if sel != nil {
+		old := v.previousDesktop()
+		if old == nil || old.revision != sel.Revision {
+			return Observation{}, errors.New("stale window layout, call kvm_desktop again")
+		}
+		baseline = &record{sample: old.sample}
+	}
+	s, err := v.snapshot(ctx, baseline)
 	if err != nil {
 		return Observation{}, err
+	}
+	if sel != nil {
+		d, e := v.inspect(ctx, s, epoch)
+		if e != nil {
+			return Observation{}, e
+		}
+		b, suggested, e := d.Resolve(*sel)
+		if e != nil {
+			return Observation{}, e
+		}
+		roi = b[:]
+		if mode == "" {
+			mode = suggested
+		}
 	}
 	r, err := region(roi, s.Active)
 	if err != nil {
@@ -485,6 +515,7 @@ func (v *Engine) Forget() {
 	v.mu.Lock()
 	v.last = nil
 	v.cache = nil
+	v.desktop = nil
 	v.epoch++
 	v.mu.Unlock()
 }

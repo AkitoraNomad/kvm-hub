@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"strings"
 
+	"kvm-hub/internal/layout"
 	"kvm-hub/internal/vision"
 )
 
 type readRequest struct {
+	WindowArgs
 	ROI     []int  `json:"roi,omitempty" jsonschema:"Capture pixels [left,top,right,bottom], right and bottom exclusive. For a split diff, read one pane at a time and exclude its line-number gutter."`
 	Mode    string `json:"mode,omitempty" jsonschema:"Omit for UI, mixed columns or an editor with a gutter. Use block for PowerShell, terminals and single-column text on a uniform background. Include complete rows in one ROI. diff skips OCR."`
 	Centers bool   `json:"centers,omitempty" jsonschema:"Prefix each line with capture x,y and confidence percent"`
@@ -53,10 +55,36 @@ func (g *Gateway) addRead() {
 		if a.Limit < 1 || a.Limit > 256 {
 			return reading{}, errors.New("limit must be 1..256")
 		}
-		o, e := g.engine.Read(ctx, a.ROI, a.Mode)
+		o, e := g.readRegion(ctx, a.WindowArgs, a.ROI, a.Mode)
 		if e != nil {
 			return reading{}, e
 		}
 		return compact(o, a), nil
 	})
+}
+
+type WindowArgs struct {
+	WindowID *string `json:"window_id,omitempty" jsonschema:"Window ID from kvm_desktop. Requires layout_revision. Do not combine with roi."`
+	Region   *string `json:"region,omitempty" jsonschema:"Named window region, default content."`
+	Revision *string `json:"layout_revision,omitempty" jsonschema:"Use the layout_revision from the same kvm_desktop result."`
+}
+
+func (g *Gateway) readRegion(ctx context.Context, a WindowArgs, roi []int, mode string) (vision.Observation, error) {
+	if a == (WindowArgs{}) {
+		return g.engine.Read(ctx, roi, mode)
+	}
+	if roi != nil {
+		return vision.Observation{}, errors.New("choose roi or a window, not both")
+	}
+	if a.WindowID == nil || a.Revision == nil {
+		return vision.Observation{}, errors.New("window_id and layout_revision required together")
+	}
+	sel := layout.Selection{WindowID: *a.WindowID, Revision: *a.Revision}
+	if a.Region != nil {
+		if *a.Region == "" {
+			return vision.Observation{}, errors.New("empty window region")
+		}
+		sel.Region = *a.Region
+	}
+	return g.engine.ReadWindow(ctx, sel, mode)
 }
