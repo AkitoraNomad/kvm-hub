@@ -10,6 +10,7 @@ import (
 
 	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/gui"
+	"kvm-hub/internal/layout"
 	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
 )
@@ -36,6 +37,7 @@ func main() {
 	flag.BoolVar(&launch.MCP, "mcp", false, "start the local read-only MCP service")
 	flag.BoolVar(&launch.Images, "allow-images", false, "allow explicit MCP screenshots")
 	provider := ocr.Flags(flag.CommandLine)
+	layoutCfg := layout.Flags(flag.CommandLine)
 	bench := flag.Duration("bench", 0, "measure preview after 3s warmup and quit, e.g. 30s")
 	flag.Parse()
 	if err := cfg.Validate(); err != nil {
@@ -52,6 +54,9 @@ func main() {
 		interactive, closeInteractive := provider.OpenGUI(backend)
 		defer closeInteractive()
 		launch.Provider = interactive
+		layoutProvider, closeLayout := layoutCfg.OpenWithFallback(layout.Windows{})
+		defer closeLayout()
+		launch.Layout = layoutProvider
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

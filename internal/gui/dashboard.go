@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"kvm-hub/internal/backend"
+	"kvm-hub/internal/layout"
 	"kvm-hub/internal/mcp"
 	"kvm-hub/internal/vision"
 )
@@ -19,6 +20,7 @@ type Launch struct {
 	Backend              backend.Provider
 	Desktop, MCP, Images bool
 	Provider             vision.PerceptionProvider
+	Layout               layout.Provider
 }
 type dashboard struct {
 	detail             *mcp.Event
@@ -29,6 +31,7 @@ type dashboard struct {
 	past               mcp.Metrics
 	home, images       bool
 	ocr                vision.PerceptionProvider
+	layout             layout.Provider
 	gateway            *mcp.Gateway
 	listener           *mcp.Listener
 	previous           uint64
@@ -40,7 +43,7 @@ func (a *app) startService() {
 		return
 	}
 	active, _ := a.cfg.Active()
-	engine := vision.New(a.feed, active, a.ocr)
+	engine := vision.NewWithLayout(a.feed, active, a.ocr, a.layout)
 	opts := mcp.Options{Images: a.images, CallDetails: true}
 	if a.controlEnabled {
 		if a.input.session == nil || !a.state().Ready || !engine.Status().Online {

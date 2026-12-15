@@ -78,6 +78,7 @@ type Status struct {
 	Generation    uint64  `json:"generation"`
 	LastFrameMS   int64   `json:"last_frame_ms"`
 	OCR           string  `json:"ocr"`
+	Layout        string  `json:"layout,omitempty"`
 }
 type Sample struct {
 	Version uint64
@@ -98,9 +99,7 @@ type record struct {
 	issued time.Time
 }
 type Engine struct {
-	detector             layout.Provider
-	desktop              *desktopRecord
-	layoutSerial         uint64
+	layout               layoutTracker
 	feed                 backend.Frames
 	still                image.Image
 	immutableStill       bool
@@ -120,12 +119,16 @@ type Engine struct {
 func New(feed backend.Frames, active image.Rectangle, provider PerceptionProvider) *Engine {
 	var seed [8]byte
 	rand.Read(seed[:])
-	return &Engine{detector: layout.Windows{}, feed: feed, active: active, provider: provider, prefix: hex.EncodeToString(seed[:]), slots: make(chan struct{}, 3), ocr: make(chan struct{}, 1)}
+	return &Engine{layout: newLayoutTracker(nil), feed: feed, active: active, provider: provider, prefix: hex.EncodeToString(seed[:]), slots: make(chan struct{}, 3), ocr: make(chan struct{}, 1)}
 }
 
 const maxPixels = capture.MaxSamplePixels
 
 func OpenImage(path string, provider PerceptionProvider) (*Engine, error) {
+	return OpenImageWithLayout(path, provider, nil)
+}
+
+func OpenImageWithLayout(path string, provider PerceptionProvider, detector layout.Provider) (*Engine, error) {
 	f, e := os.Open(path)
 	if e != nil {
 		return nil, e
@@ -142,13 +145,16 @@ func OpenImage(path string, provider PerceptionProvider) (*Engine, error) {
 	if e != nil {
 		return nil, e
 	}
-	v := New(nil, img.Bounds(), provider)
+	v := NewWithLayout(nil, img.Bounds(), provider, detector)
 	v.still = img
 	v.immutableStill = true
 	return v, nil
 }
 func (v *Engine) Status() Status {
 	s := Status{OCR: v.provider.Name()}
+	if n, ok := v.layout.detector.(layout.Namer); ok {
+		s.Layout = n.Name()
+	}
 	if v.still != nil {
 		r := v.still.Bounds()
 		s.Source = "image"
@@ -266,7 +272,7 @@ func (v *Engine) Freeze() (*Engine, image.Image, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	frozen := NewWithLayout(nil, s.Active, v.provider, v.detector)
+	frozen := NewWithLayout(nil, s.Active, v.provider, v.layout.detector)
 	frozen.still = img
 	frozen.immutableStill = true
 	return frozen, img, nil
@@ -383,7 +389,7 @@ func (v *Engine) readRegion(ctx context.Context, roi []int, mode string, sel *la
 		return Observation{}, err
 	}
 	if sel != nil {
-		d, e := v.inspect(ctx, s, epoch)
+		d, e := v.verifyLayout(s, *sel)
 		if e != nil {
 			return Observation{}, e
 		}
@@ -515,7 +521,7 @@ func (v *Engine) Forget() {
 	v.mu.Lock()
 	v.last = nil
 	v.cache = nil
-	v.desktop = nil
+	v.layout.record = nil
 	v.epoch++
 	v.mu.Unlock()
 }

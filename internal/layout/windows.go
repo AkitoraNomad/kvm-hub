@@ -1,4 +1,4 @@
-// Package layout infers visible desktop geometry from detached luma frames.
+// Package layout infers visible desktop geometry from detached frames.
 // It has no dependency on capture devices, OCR runtimes, or MCP.
 package layout
 
@@ -7,25 +7,11 @@ import (
 	"image"
 )
 
-// Candidate separates visible evidence from an inferred full window.
-// A fragment never supplies a readable body.
-type Candidate struct {
-	Bounds, Title, Label, Content image.Rectangle
-	Vertical, Horizontal          image.Rectangle
-	Fragment, Dense               bool
-}
-
-type Scene struct {
-	Windows []Candidate
-	Taskbar image.Rectangle
-}
-
-type Provider interface {
-	Detect(context.Context, *image.Gray, image.Rectangle) (Scene, error)
-}
-
-// Windows detects conventional Windows caption buttons at desktop scale.
+// Windows is the lightweight, zero-model geometric fallback detector for
+// conventional Windows caption buttons at desktop scale.
 type Windows struct{}
+
+func (Windows) Name() string { return "geometry/windows" }
 
 func abs(v int) int {
 	if v < 0 {
@@ -65,21 +51,10 @@ func (p plane) taskbar() image.Rectangle {
 // Require both diagonals of a close button and the horizontal minimize
 // glyph two button pitches to its left. This rejects most text and icons.
 func (p plane) controls(x, y int) bool {
+	if !p.closeGlyph(x, y) {
+		return false
+	}
 	bg := p.at(x-8, y)
-	if abs(p.at(x, y)-bg) < 55 || abs(p.at(x+7, y)-bg) > 24 || abs(p.at(x, y-7)-bg) > 24 {
-		return false
-	}
-	hits := 0
-	for d := -5; d < 5; d++ {
-		for _, i := range []int{d, -d - 1} {
-			if abs(p.at(x+i, y+d)-bg) > 48 {
-				hits++
-			}
-		}
-	}
-	if hits < 17 {
-		return false
-	}
 	for _, dy := range []int{0, -1, 1} {
 		run := 0
 		for i := x - 106; i <= x-60; i++ {
@@ -96,10 +71,33 @@ func (p plane) controls(x, y int) bool {
 	return false
 }
 
+// closeGlyph matches a standard 10x10 diagonal X close button glyph.
+func (p plane) closeGlyph(x, y int) bool {
+	if x-8 < p.Min.X || x+7 >= p.Max.X || y-7 < p.Min.Y || y+5 >= p.Max.Y {
+		return false
+	}
+	bg := p.at(x-8, y)
+	if abs(p.at(x, y)-bg) < 55 || abs(p.at(x+7, y)-bg) > 24 || abs(p.at(x, y-7)-bg) > 24 {
+		return false
+	}
+	hits := 0
+	for d := -5; d < 5; d++ {
+		for _, i := range []int{d, -d - 1} {
+			if abs(p.at(x+i, y+d)-bg) > 48 {
+				hits++
+			}
+		}
+	}
+	return hits >= 17
+}
+
 func (p plane) edge(y, other, l, r int) int {
 	count := 0
-	for x := l; x < r; x++ {
-		if abs(p.at(x, y)-p.at(x, other)) >= 18 {
+	rowA := p.Pix[p.PixOffset(l, y):]
+	rowB := p.Pix[p.PixOffset(l, other):]
+	n := r - l
+	for i := 0; i < n; i++ {
+		if abs(int(rowA[i])-int(rowB[i])) >= 18 {
 			count++
 		}
 	}
@@ -214,7 +212,7 @@ func (p plane) bottom(title image.Rectangle) (int, bool) {
 func (p plane) window(title image.Rectangle) Candidate {
 	bottom, complete := p.bottom(title)
 	b := image.Rect(title.Min.X, title.Min.Y, title.Max.X, bottom)
-	c := Candidate{Bounds: b, Title: title, Fragment: !complete}
+	c := Candidate{Bounds: b, Title: title, Fragment: !complete, Source: "geometry"}
 	if !complete {
 		return c
 	}
@@ -223,63 +221,14 @@ func (p plane) window(title image.Rectangle) Candidate {
 		inset = 1
 	}
 	body := image.Rect(b.Min.X+inset, title.Max.Y, b.Max.X-inset, bottom-inset)
-	// A classic high-contrast scrollbar has a long inner seam. Check both
-	// orientations before excluding it from the OCR rectangle.
-	for x := body.Max.X - 12; x >= body.Max.X-24; x-- {
-		n := 0
-		for y := body.Min.Y; y < body.Max.Y; y++ {
-			if abs(p.at(x, y)-p.at(x-1, y)) > 90 {
-				n++
-			}
-		}
-		if n*4 > body.Dy()*3 {
-			c.Vertical = image.Rect(x, body.Min.Y, body.Max.X, body.Max.Y)
-			body.Max.X = x
-			break
-		}
-	}
-	for y := body.Max.Y - 12; y >= body.Max.Y-24; y-- {
-		n := p.edge(y, y-1, body.Min.X, body.Max.X)
-		if n*4 > body.Dx()*3 {
-			c.Horizontal = image.Rect(body.Min.X, y, body.Max.X, body.Max.Y)
-			body.Max.Y = y
-			break
-		}
-	}
+	body, c.Vertical, c.Horizontal = p.stripScrollbars(body)
 	c.Content = body
 	// Infer a text-block hint from a uniform dark pane with a high-contrast
 	// scroll track. A window title is untrusted and cannot select a reader.
 	if !c.Vertical.Empty() {
-		dark, total := 0, 0
-		for y := body.Min.Y; y < body.Max.Y; y += 5 {
-			for x := body.Min.X; x < body.Max.X; x += 7 {
-				total++
-				if p.at(x, y) < 48 {
-					dark++
-				}
-			}
-		}
-		c.Dense = dark*5 > total*4
+		c.Dense = p.isDarkPane(body)
 	}
-	// Skip the app icon and stop at the first long gap after title text.
-	start := title.Min.X + min(25, title.Dy()-2)
-	limit := min(title.Max.X-130, start+520)
-	last := start
-	bg := p.at(title.Max.X-34, title.Min.Y+title.Dy()/2)
-	for x := start; x < limit; x++ {
-		for y := title.Min.Y + 3; y < title.Max.Y-3; y++ {
-			if abs(p.at(x, y)-bg) > 65 {
-				last = x + 1
-				break
-			}
-		}
-		if x-last >= 20 {
-			break
-		}
-	}
-	if last-start >= 12 {
-		c.Label = image.Rect(start, title.Min.Y+inset, last+6, title.Max.Y)
-	}
+	c.Label = p.inferLabel(title, inset)
 	return c
 }
 
@@ -377,7 +326,7 @@ func (p plane) fragments(scene *Scene) {
 						label = image.Rect(col+3, e.y+1, min(col+205, p.Max.X), title.Max.Y)
 					}
 				}
-				scene.Windows = append(scene.Windows, Candidate{Bounds: b, Title: title, Label: label, Fragment: true})
+				scene.Windows = append(scene.Windows, Candidate{Bounds: b, Title: title, Label: label, Fragment: true, Source: "geometry"})
 				return
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"kvm-hub/internal/backend"
 	"kvm-hub/internal/backend/local"
+	"kvm-hub/internal/layout"
 	"kvm-hub/internal/mcp"
 	"kvm-hub/internal/ocr"
 	"kvm-hub/internal/settings"
@@ -34,6 +35,7 @@ func run(ctx context.Context) error {
 	relay := flag.Bool("connect", false, "use the running local KVM Hub service; no direct hardware access")
 	offline := flag.String("image", "", "offline PNG or JPEG fixture")
 	provider := ocr.Flags(flag.CommandLine)
+	layoutCfg := layout.Flags(flag.CommandLine)
 	input := flag.String("input", "off", "input authority: off, move, or control (requires an idle HID bridge)")
 	images := flag.Bool("allow-images", false, "enable explicit screenshot requests")
 	desktop := flag.Bool("desktop-keys", false, "allow launcher, IDE shortcuts and Enter (can execute commands, requires -input control)")
@@ -78,6 +80,8 @@ func run(ctx context.Context) error {
 	}
 	ocrProvider, closeProvider := provider.Open()
 	defer closeProvider()
+	layoutProvider, closeLayout := layoutCfg.Open()
+	defer closeLayout()
 	var feed backend.Video
 	var v *vision.Engine
 	if *offline != "" {
@@ -85,14 +89,14 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("offline mode uses the full image; use roi for a subregion")
 		}
 		var e error
-		v, e = vision.OpenImage(*offline, ocrProvider)
+		v, e = vision.OpenImageWithLayout(*offline, ocrProvider, layoutProvider)
 		if e != nil {
 			return e
 		}
 	} else {
 		feed = driver.NewVideo()
 		active, _ := cfg.Active()
-		v = vision.New(feed, active, ocrProvider)
+		v = vision.NewWithLayout(feed, active, ocrProvider, layoutProvider)
 		stream, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		defer func() { cancel(); <-done }()
