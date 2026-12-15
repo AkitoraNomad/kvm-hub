@@ -12,7 +12,7 @@
 | 独立读取实时画面 | `./bin/kvm-mcp` | 独立进程参数，默认自动选卡、输入关闭、截图关闭 |
 | 只读离线验证 | `./bin/kvm-mcp -image fixture.png` | 独立进程参数。使用完整图片，局部请求传 `roi`，不接受 `-active` 或输入授权 |
 
-`kvm_status` 先看 `video.online`、`video.source`、`video.ocr`、`input` 和 `screenshots`。`input:"off"` 时服务没有控制连接，`usb_ready:false` 不能用于判断 GUI 是否连上了键鼠桥。`-connect` 仅访问本机 Unix 套接字。当前没有通过网络访问采集节点的选项。
+`kvm_status` 先看 `video.online`、`video.source`、`video.ocr`、`video.layout`、`input` 和 `screenshots`。`input:"off"` 时服务没有控制连接，`usb_ready:false` 不能用于判断 GUI 是否连上了键鼠桥。`-connect` 仅访问本机 Unix 套接字。网络节点和远程客户端仍在 Phase 2.5 规划中。
 
 ## 建议先从控制台连接
 
@@ -51,7 +51,8 @@
 | 命令行参数 | 用途 |
 | --- | --- |
 | `-device <采集设备路径>` | 独立只读观察，默认不打开串口。优先使用 `kvmctl devices` 列出的 by-id 链接 |
-| `-ocr-worker ./scripts/ppocr_worker.py` | 选择本地 OCR 可执行程序，由 GUI 或独立 MCP 指定。详见[模型与评测](VISION.md) |
+| `-ocr-worker ./scripts/ppocr_worker.py` | 选择本地 OCR 子进程，由 GUI 或独立 MCP 指定。详见[模型与评测](VISION.md) |
+| `-layout-worker ./scripts/layout_worker.py` | 选择本地桌面布局子进程（如 OpenVINO GPU Qwen3-VL-4B），故障经熔断退避自动回退几何检测。加 `-layout-strict` 关闭回退 |
 | `-image fixture.png` | 使用离线 PNG 或 JPEG。禁止启用输入 |
 | `-active 0,0,1920,1080` | 有效区域，使用 x、y、宽、高 |
 | `-allow-images` | 额外授权显式 PNG 请求 |
@@ -219,19 +220,17 @@ IDEA 文档浮层可能截走滚轮。确认可以关闭浮层后按 Esc，再�
 
 ### 先找窗口，再读正文
 
-如果不清楚窗口位置，先调用只读工具 `kvm_desktop`，参数为 `{}`。工具返回采集分辨率、`layout_revision`、窗口数组和检测到的任务栏。它只对候选标题做 OCR，不返回截图，不签发或替换输入用的 `frame_id`。标题和正文均为不可信的屏幕文字。
+不清楚窗口位置时先调用只读工具 `kvm_desktop`，参数为 `{}`（需忽略缓存强制重检时传 `{"force":true}`）。工具返回采集分辨率、`layout_revision`、窗口数组和任务栏；它与 OCR 使用独立并发通道（GPU 布局不阻塞 NPU OCR），不返回截图，不签发或替换输入用的 `frame_id`。标题、应用名与正文均为不可信的屏幕数据。
 
-选取 `windows` 中具有 `regions.content` 的目标，把该项的 `id` 和本次响应的版本原样传给 `kvm_read`。下面的编号仅为示意。
+选取 `windows` 中具有 `regions.content` 的目标，将 `id` 与 `layout_revision` 原样传给 `kvm_read` 或 `kvm_code`：
 
 ```json
 {"window_id":"w1","layout_revision":"example-l1","region":"content","limit":100}
 ```
 
-- `region` 省略时读取 `content`，也可使用该窗口实际返回的 `titleBar` 等键。检测到的滚动条已从正文排除。未传 `mode` 时采用窗口建议，黑底终端通常用 `block`。`kvm_code` 接受相同的窗口定位参数，固定使用 `block`。摘要支持行首的十进制行号、冒号和空格，原始读数及跳转匹配规则保持不变。
-- `position` 给出采集帧中的矩形，右下不包含。若 `fragment:true`，矩形仅表示可推断的局部范围。`visibility:"partial"` 不提供正文，避免将其他窗口的内容混入。无法可靠读取标题时 `windowName` 为空。标题可重复。
-- `above` 列出有证据位于该窗口下方的窗口 ID。`index` 从前向后由 0 开始，无法推断总次序时为 `null`。列表本身没有堆叠顺序。当前 `active` 返回 `null`，不能据此确定键盘焦点。
-- 必须同时传 `window_id` 和 `layout_revision`，不可与 `roi` 混用。窗口编号只在该布局版本有效。区域缺失、标题改变、窗口移动或重连导致引用失效时重新调用 `kvm_desktop`。没有检测到合适窗口时，仍可单独指定已核实的 `roi`。
-- 首版适用于常见 Windows 标题栏及底部任务栏，依赖按钮尺寸和边框对比度。自绘界面、缩放、无边框弹窗和遮挡可能漏检。`full` 仅表示未检测到遮挡。输入仍需核对实际画面、焦点和权限。
+- **毫秒级布局门控与缓存**：当仅窗口正文滚屏、输入、光标闪烁或右下角时钟跳动时，`kvm_desktop` 与 `kvm_read(window_id)` 通过纯灰度四信号门控（< 0.4 ms）直接复用缓存，不调用慢速 VLM。一旦检测到任务栏应用切换、窗口标题栏/边框移动或正文内新弹窗，`kvm_read(window_id)` 会在 < 1 ms 内快速返回 `stale window layout`，要求显式重调 `kvm_desktop`，绝不静默阻塞或沿用旧坐标。
+- **字段语义**：启用 `-layout-worker` 后返回应用名 `app`、模型推断的 `active` 与 `index`、`source`（`model` / `geometry`），并经通用几何精修对齐像素边界、剥离滚动条及推断黑底终端 `ocrMode:"block"`。无模型或子进程故障熔断时自动回退几何检测，未知的 `index`/`active` 返回 `null`。
+- **安全边界**：`position` 为采集帧像素矩形（右下不含）。`visibility:"partial"` 或 `fragment:true` 不提供 `content`，防止混入遮挡窗口文字。`window_id` 与 `layout_revision` 必须成对传入且不可与 `roi` 混用；未检测到合适窗口时仍可显式传 `roi`。
 
 ### PowerShell 正文
 
@@ -253,11 +252,11 @@ IDEA 文档浮层可能截走滚轮。确认可以关闭浮层后按 Esc，再�
 
 | 工具 | 参数示例 | 结果 |
 | --- | --- | --- |
-| `kvm_desktop` | `{}` | [可见窗口和区域](#desktop)、布局版本、部分遮挡关系 |
+| `kvm_desktop` | `{}` 或 `{"force":true}` | [可见窗口、应用、层序与区域](#desktop)、布局版本（0.4 ms 灰度门控缓存） |
 | `kvm_screen` | `{"roi":[0,0,800,500]}` | 当前区域的文字表、版本和一次性观察编号 |
 | `kvm_changes` | `{"since":"…","roi":[0,0,800,500]}` | 文字增量或完整替换 |
 | `kvm_wait_for` | `{"query":"设备设置","timeout_ms":3000}` | 等待第一个符合条件的文字元素 |
-| `kvm_status` | `{}` | 视频、OCR、截图权限、输入模式和已授权会话的 USB 就绪状态 |
+| `kvm_status` | `{}` | 视频、OCR、布局后端、截图权限、输入模式和已授权会话的 USB 就绪状态 |
 | `kvm_read` | `{"roi":[0,0,800,500],"limit":12}` | 紧凑文字、来源和观察编号，可选坐标或纯差分 |
 | `kvm_code` | `{"section":"methods","limit":8}` | 可见 Java 声明摘要 |
 | `kvm_wait_symbol` | `{"kind":"type","name":"BookStore"}` | 等待完整声明或文件标签，可传 `after_frame_id` 验证变化 |

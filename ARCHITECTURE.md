@@ -1,83 +1,90 @@
 # KVM-Hub 架构与部署边界
 
-[运行入口](README.md#quickstart) · [MCP 权限与调用](MCP.md) · [识别器接入](VISION.md) · [性能对照](DESKTOP_PERFORMANCE.md) · [路线图](ROADMAP.md)
+[运行入口](README.md#quickstart) · [MCP 权限与调用](MCP.md) · [识别与布局实测](VISION.md) · [性能对照](DESKTOP_PERFORMANCE.md) · [路线图](ROADMAP.md)
 
-现有进程都运行在控制机上。目标机只接收 USB 键鼠报告并输出 HDMI 视频，无需部署代理。`backend` 描述进程内 Go 接口，当前实现为 `local.Provider`。
+现有进程均运行在控制机上，目标机只接收 USB 键鼠报告并输出 HDMI 视频，无需部署代理。`internal/backend` 定义硬件持有者与客户端之间的强类型能力边界，当前进程内实现为 `internal/backend/local`。
 
 ## 进程与设备归属
 
-| 运行方式 | 持有设备的进程 | MCP 和识别器所在位置 |
+| 运行方式 | 持有设备的进程 | MCP 与视觉模型所在位置 |
 | --- | --- | --- |
-| 桌面控制台与 `kvm-mcp -connect` | `kvm-hub` | GUI 进程提供服务。桥接进程只在 stdio 和本机 Unix 套接字之间转发消息 |
-| 独立 `kvm-mcp` | `kvm-mcp`，默认仅打开视频 | 同一进程提供 stdio 服务，按需调用外部识别器 |
-| `kvm-mcp -image …` | 无 | 独立进程使用指定图片，禁用键鼠 |
-| `kvmctl` | 单次诊断由 CLI 直接访问所选设备 | 无 MCP 或识别器 |
+| 桌面控制台与 `kvm-mcp -connect` | `kvm-hub` | GUI 进程提供服务，按需管理 OCR / 布局子进程；桥接进程只在 stdio 与本机 Unix 套接字之间转发 |
+| 独立 `kvm-mcp` | `kvm-mcp`，默认仅打开视频 | 同一进程提供 stdio 服务，按需拉起并随退出回收本地 OCR / 布局子进程 |
+| `kvm-mcp -image …` | 无 | 独立进程使用离线图片，禁用键鼠 |
+| `kvmctl` | 单次诊断直接访问所选设备 | 无 MCP 或视觉模型 |
 
-`-port off` 可让 GUI 完全不打开串口。MCP 只读权限仅约束 MCP 工具，GUI 自己仍可连接键鼠桥。独立模式与 GUI 不应争用同一设备。共享 GUI 采集时，服务和模型参数都在 GUI 端设置。
+`-port off` 可禁用串口。共享 GUI 采集时，服务权限和模型参数在 GUI 端统一管理；独立模式与 GUI 不应争用同一硬件。
 
 ```text
 控制机
   V4L2 → capture.Feed ┬─ Video.Latest → MyGo / Wayland EGL
-                      └─ Frames.Sample → vision.Engine → OCR 提供方
-                                           ├─ layout.Provider → 窗口区域与标题候选
-                                           ├─ GUI 区域 OCR（定格）
-                                           └─ MCP 观察、复核和变化证据
+                      └─ Frames.Sample → vision.Engine
+                                           ├─ ocr 通道 (NPU PP-OCRv5 / Tesseract) → 文字观察、缓存与差分
+                                           ├─ layout 通道 (4信号灰度门控 → GPU VLM 子进程 + 通用精修 / 几何回退)
+                                           └─ MCP 观察、动作复核与变化证据
 
   GUI 物理键鼠 → Manual ──────────────────┐
-  MCP 单次动作 → Actions.Perform → 动作分步 ┴─ kvm.Session → 串口或 BLE GATT → ESP32-S3
+  MCP 完整动作 → Actions.Perform → 分步展开 ┴─ kvm.Session → 串口或 BLE GATT → ESP32-S3
 ```
 
-[控制机蓝牙接入](esp32-s3/BLE.md)复用 `hid.Device` 接口。GUI 通过可选的 `backend.BLEPairer` 调用已打开的串口，成功后将新地址放入设置草稿。固件仅在 USB 工作任务执行键鼠命令，串口和蓝牙按会话互斥。
+[控制机蓝牙接入](esp32-s3/BLE.md)复用 `hid.Device` 接口，串口与蓝牙在固件侧按会话互斥。
 
-## 接口与所有权
+## 接口、契约与所有权
 
 | 接口 | 调用者 | 实现约定 |
 | --- | --- | --- |
-| [`backend.Provider`](internal/backend/backend.go) | GUI、命令入口 | 枚举设备、模式和端口，创建视频源和控制连接。替换设备时关闭旧连接 |
-| `backend.Video` | 预览与采集生命周期管理 | `Run` 随上下文结束，通知回调不阻塞。`Latest` 返回最新变化帧的一份只读引用，使用完调用 `Release` |
-| `backend.Frames` | [视觉引擎](internal/vision/observe.go) | `Status` 读取本地缓存，`Sample` 按需交付独立像素及其时间和版本。识别器不持有驱动缓冲区 |
-| `backend.Manual` | [GUI 输入](internal/gui/input.go) | 使用控制租约和原有事件队列。只合并相邻移动，按下、松开和滚轮保持顺序 |
-| `backend.Actions` | [MCP](internal/mcp/actions.go) | 一次提交一个动作，设备侧分步执行并释放本次租约。结果不确定时不重发 |
-| [`layout.Provider`](internal/layout/windows.go) | [视觉引擎](internal/vision/desktop.go) | 接收只读亮度图和有效区域，返回几何候选。可用 `vision.NewWithLayout` 注入检测器，无需依赖 OCR、MCP 或采集设备 |
-| `vision.PerceptionProvider` | 视觉引擎 | 按选区识别并返回整帧坐标。可选 `BlockProvider` 处理密集文本。进程外协议见 [VISION.md](VISION.md#自定义工作进程协议-v1) |
+| [`backend.HardwareAdmin`](internal/backend/backend.go) | 本机 GUI 设置、CLI | 枚举本机采集卡、模式与端口；远程客户端和网页端不依赖此接口 |
+| `backend.Provider` | 本机命令入口 | 组合 `HardwareAdmin` 与视频/控制会话创建，替换设备时关闭旧连接 |
+| `backend.Video` | 预览与采集管理 | `Run` 随上下文结束；`Latest` 零拷贝借出最新帧引用，用完 `Release` |
+| `backend.Frames` / `RegionFrames` | [视觉引擎](internal/vision/observe.go) | `Status` 读缓存不阻塞；`Sample` / `SampleRegion(SampleSpec)` 交付脱离驱动缓冲的整帧或局部 ROI 像素 |
+| `backend.Manual` | [GUI 输入](internal/gui/input.go) | 共享单持有者租约与合并队列，不阻塞 UI 线程 |
+| `backend.Actions` | [MCP](internal/mcp/actions.go) | 接收强类型 `ActionKind`、`Principal`、单调 `Seq`、`Stamp` 与相对 `MaxAge`；返回结构化 `backend.ErrorCode` |
+| [`layout.Provider`](internal/layout/desktop.go) / `ColorProvider` | [布局跟踪器](internal/vision/desktop.go) | 无状态单帧检测，与 OCR 通道解耦；仅门控未命中时按需取同帧 RGB，失败经熔断退避自动回退 `layout.Windows` |
+| `vision.PerceptionProvider` | 视觉引擎 | 无状态选区 OCR，可选 `BlockProvider`；进程外协议见 [VISION.md](VISION.md#进程外工作协议-v1) |
 
-### 预览与取帧
+### 预览、取帧与缓存
 
-[采集循环](internal/capture/feed.go)只保留最新画面。最后一个引用释放后，驱动才能复用缓冲区。紧密排列的 YUYV 帧可直接借给 [Packed 位图](internal/gui/preview.go)，下一次位图更新后归还上一帧。带行填充的帧需要逐行整理。GPU 仍需上传纹理。预览限帧独立于采集帧率。
+- **零拷贝预览**：紧密排列的 YUYV 帧直接借给 [Packed 位图](internal/gui/preview.go)或 Wayland EGL 子表面，下一次更新后归还驱动缓冲；有行填充时逐行整理。
+- **优先亮度、按需彩色**：`Frames.Sample` 在同一次加锁中读取帧引用、版本和采集时间，锁外提取像素。常规差分、布局门控和 OCR 均走亮度图；仅截图、定格或布局门控未命中且接入 `ColorProvider` 时才取彩色图。
+- **布局与 OCR 并发隔离**：`vision.Engine` 内置独立 `layoutTracker` 与 `ocr` 通道，GPU 布局推理期间不阻塞 NPU OCR 读取。`kvm_read(window_id)` 仅运行 `< 0.4 ms`、零分配的四信号灰度门控（任务栏应用区、窗口标题栏/边框、非正文区、正文内弹窗签名），永不隐式触发慢速 VLM；布局一旦失效立即返回 `stale window layout`。
 
-[视觉取样](internal/capture/sample.go)在同一次加锁中读取帧、版本和采集时间，随后在锁外提取像素。YUYV 直接取 Y，MJPEG 先解码。截图和 GUI 定格按需取彩色图。当前后端提取整帧，视觉层再选择识别区域。缩小 ROI 可减少识别和返回内容，不能降低 USB 的采集带宽。
-
-| 标识 | 什么时候变化 | 能否用于输入 |
+| 标识 | 变化时机 | 用途与边界 |
 | --- | --- | --- |
-| `Generation` | 同一视频源成功重开时递增 | 用于识别重连，单独使用无效 |
-| `Version` | 发布新帧时递增。启用去重时，格式和字节相同只刷新采集时间 | 同代同版本可复用亮度图，单独使用无效 |
-| `revision` | 同一范围内的文字表更新时 | 用于 `kvm_changes` |
-| 观察结果顶层的 `frame_id` | 每次发布观察时，包括缓存命中 | 最新有效观察可消费一次，另受权限和复核限制 |
+| `Generation` | 视频源成功重开时递增 | 识别重连，旧观察与布局全部失效 |
+| `Version` | 发布新帧时递增 | 同代同版本复用亮度图 |
+| `layout_revision` | 窗口几何或标题更新时递增 | 仅用于 `kvm_read`/`kvm_code` 定位，不能授权输入 |
+| `revision` | 同一 ROI 文字表更新时递增 | 用于 `kvm_changes` 增量同步 |
+| `frame_id` | 每次发布观察时签发 | 一次性输入令牌，受权限与执行前画面复核约束 |
 
-版本仅在所属视频源内有意义。更换视频源时重建观察引擎。`-continuous` 会让相同画面也产生新帧版本，区域文字缓存仍可按像素复用。
+### 输入、错误分类与中断
 
-### 输入与中断
+1. MCP 校验权限、消费一次性 `frame_id`、复核目标与画面，随后构造含 `ActionKind`、`Principal` 和单调 `Seq` 的完整 `backend.Action` 提交给 `Actions.Perform`。
+2. [本地动作执行器](internal/backend/local/action.go)完全按**设备侧自身单调时钟**校验 `Stamp` 与相对 `MaxAge`（不依赖调用方墙钟），拦截重复/乱序 `Seq`，在单次租约（1.2 s 有效期，按住期间每 500 ms 续期，固件另有 ~2 s 看门狗）内展开并执行整次手势。
+3. 所有后端失败统一归类为结构化 `backend.ErrorCode`：`InvalidInput`、`StaleFrame`、`ControlBusy`、`Unauthorized` 发生于触碰 HID 之前；执行中途断流、租约撤销或串口异常返回 `LeaseRevoked` / `DeliveryUncertain`（`SafeToRetry == false`），严禁自动重放。
 
-1. MCP 检查权限，消费最新观察，验证目标与 ROI，再复核画面。复核确认版本未变时复用上次亮度图。
-2. [本地动作执行器](internal/backend/local/action.go)接收采集坐标、有效区域、尺寸和帧标识。它将拖动、双击或整段文字展开为有序键鼠命令。手动操作直接走 `Manual`。
-3. 两条路径共用 [`kvm.Session`](internal/kvm/session.go) 的单持有者租约。租约有效期 1.2 秒，按住期间约每 500 ms 给固件续期。固件另有约 2 秒的释放看门狗。
-4. 动作执行时逐步检查视频状态。断流、采集重开、取消或输入失败会终止剩余操作，撤销相应租约并请求释放。已经发出的报告可能已经生效。恢复后重新观察，不能自动重放。
-5. 普通动作默认等待画面变化，可由客户端选择 `skip_wait` 并单独核验。授权和复核仍在 MCP 层完成。[悬停扫描](internal/mcp/hover.go)共享同一取消入口，逐点向后端提交移动。停留和 OCR 期间不持有控制租约。`vision.Engine.Probe` 只识别已取样的提示区域，不发布观察，不产生新输入权限。
+## 未来网络化与双形态客户端边界
 
-## 将来拆出嵌入式节点
+当前仅实现进程内 `internal/backend/local`，本地 MCP 使用当前用户私有 Unix 套接字（`0700` 目录、`0600` 套接字与 UID 校验）。进入 Phase 2.5 网络化后，拆分为三类职责清晰的部署角色：
 
-当前可以交叉编译 Linux ARM64 设备后端和诊断工具。独立 `kvm-node`、节点认证、网络协议、硬件编码和远程 ROI 尚未实现。`-connect` 只支持本机 GUI。
+```text
+kvm-node（无头硬件节点，CGO_ENABLED=0）
+  ├─ 独占 V4L2、硬件 H.264 编码、ESP32-S3 HID 与单持有者租约仲裁
+  ├─ 节点单调时钟签发 FrameStamp，提供 WebRTC 视频/键鼠通道与按需高清 ROI 接口
+  └─ 负责按角色/作用域鉴权（viewer / controller / ai_gateway）与控制审计日志
+       │
+       ├──→ 重型桌面端（kvm-hub + kvm-mcp）：MyGo 预览与远控 + 本地 GPU VLM 布局 + NPU OCR + MCP
+       └──→ 轻量网页端（Browser SPA）：以 WebRTC 远程预览与键鼠控制为主，仅保留极轻量可选 ROI 抓图/小字 OCR
+```
 
-计划让节点持有 V4L2、编码器、串口和租约，工作站保留 GUI、MCP、识别器及观察历史。工作站适配器需要缓存视频和状态，保证预览与状态轮询不会等待网络往返。传输协议要单独定义会话标识、帧序号、时效、坐标空间及断线撤销，不能直接传递内存指针或比较两台机器的单调时钟。具体任务见[网络阶段](ROADMAP.md#network)。
+`internal/backend` 已提前剥离 `HardwareAdmin` 并固定 `ActionKind`、`ErrorCode`、`Principal`/`Seq`、节点侧相对 `MaxAge` 与 `SampleSpec`（局部 ROI），后续接入网络适配器时，桌面端的 `vision.Engine`、`layout` 门控与 `mcp.Gateway` 无需重写核心逻辑。
 
 ## 验证边界
 
-以下命令在[仓库根目录](README.md#build)运行，测试使用合成帧与模拟串口。完整 MCP 测试需要允许在临时目录创建 Unix 套接字。
-
 ```bash
-go test ./internal/backend/... ./internal/capture ./internal/kvm ./internal/vision ./internal/gui ./internal/mcp
+go test -race ./...
+go test -bench=BenchmarkStable -benchmem ./internal/layout
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./internal/backend/local ./cmd/kvmctl
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go list -deps ./internal/backend/local | grep '^kvm-hub/'
 ```
 
-预期项目内依赖限于 `capture`、`hid`、`kvm`、`backend` 和 `backend/local`。上述多包构建只检查编译。要输出可部署的 ARM64 诊断程序，运行 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/linux-arm64/kvmctl ./cmd/kvmctl`。板上 USB 带宽、时延和内存占用仍需实测。
+`internal/backend/local` 的项目内依赖严格限于 `capture`、`hid`、`kvm`、`backend` 与 `backend/local`，不引入 GUI、MCP、OCR 或布局模型运行时。

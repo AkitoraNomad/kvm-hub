@@ -4,7 +4,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 
 **默认打开服务总览。** 在控制台启动或停止本地 MCP，查看客户端、工具调用、采集帧率、串口和远程 KVM 状态。「近程桌面」打开视频与键鼠控制页，调试时可用 `-desktop` 直达。网络 KVM 仍在规划中。
 
-**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 可先用 [`kvm_desktop`](MCP.md#desktop) 定位 Windows 可见窗口，再按窗口读取正文或 Java 摘要。支持结构化 OCR、文字查找与画面变化检测。用 [`kvm_read`](MCP.md#控制返回长度) 读取紧凑文字、局部坐标或纯差分，按需获取完整元素信息。截图和键鼠操作分别授权，服务仅通过本地 stdio 或 Unix 套接字接入。GUI 服务在本机已有模型时优先使用 [PP-OCRv5 和 OpenVINO](VISION.md)，独立 MCP 默认使用 Tesseract。后续继续验证视觉识别、人工接管与长时间稳定性。
+**[Phase 3 本地 MCP](MCP.md) 已有可运行版本。** 先用 [`kvm_desktop`](MCP.md#desktop) 定位可见窗口、应用与叠放层级（支持本地 GPU 视觉模型子进程 + 通用几何精修 + 0.36 ms 灰度变化门控缓存，故障自动熔断回退几何检测），再按窗口读取正文或 Java 摘要。截图和键鼠操作分别授权，服务仅通过本机 stdio 或私有 Unix 套接字接入。GUI 优先使用 [PP-OCRv5（推荐 NPU）](VISION.md)，布局模型推荐通过 `-layout-worker` 运行在 GPU 上，两者并发互不阻塞。
 
 [架构与部署边界](ARCHITECTURE.md) · [增量查询和条件等待](MCP.md#增量读取与等待) · [离线推理实测](VISION.md) · [快速运行](#quickstart) · [桌面性能实测](DESKTOP_PERFORMANCE.md) · [开发路线图](ROADMAP.md) · [串口协议](esp32-s3/PROTOCOL.md)
 
@@ -147,18 +147,19 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 | 目录 | 职责 |
 | --- | --- |
-| [backend](internal/backend/) 和 [local](internal/backend/local/) | 定义设备、预览、视觉取帧和输入接口。进程内后端管理硬件生命周期和动作执行 |
+| [backend](internal/backend/) 和 [local](internal/backend/local/) | 面向未来网络化的强类型硬件/会话契约（`ActionKind`、`ErrorCode`、节点时钟、ROI 取样）与本地进程内设备后端 |
 | [capture](internal/capture/) | Linux V4L2、设备模式、帧引用计数与最新帧、截图和亮度差分 |
 | [hid](internal/hid/) | CH340 串口、BlueZ 配对与 BLE GATT、协议校验、状态解析与 US 键盘映射 |
 | [kvm](internal/kvm/) | 输入租约、命令排序和合并、失联释放、视口与绝对坐标变换 |
 | [gui](internal/gui/) | MyGo 窗口、纹理、输入事件与性能测量 |
 | [wayland](internal/wayland/) | Linux 桌面原生扩展，处理快捷键抑制和 EGL 视频子表面 |
-| [vision](internal/vision/) | 感知接口、坐标映射、区域变化、版本缓存和观察时效 |
-| [ocr](internal/ocr/) | Tesseract 与通用本地识别进程适配器 |
+| [layout](internal/layout/) | 桌面窗口数据结构、四信号快速门控、通用边界精修、懒启动布局子进程与熔断回退 |
+| [vision](internal/vision/) | 感知引擎、坐标映射、增量文字缓存、布局跟踪与一次性输入观察令牌 |
+| [ocr](internal/ocr/) | Tesseract 与通用本地 OCR 工作进程适配器 |
 | [codeview](internal/codeview/) | 从 OCR 文字行提取 Java 声明，与模型和 MCP 传输解耦 |
 | [mcp](internal/mcp/) | 工具、资源、私有套接字、输入授权和动作证据 |
 | [settings](internal/settings/) | 配置校验与保存 |
-| [cmd](cmd/) | 桌面和 CLI 入口。CLI 不依赖 MyGo |
+| [cmd](cmd/) | 桌面、MCP 和 CLI 入口。`kvm-mcp`/`kvmctl` 不依赖 MyGo |
 
 ```bash
 CGO_ENABLED=0 go test ./...
@@ -175,35 +176,25 @@ CGO_ENABLED=1 go test -race ./...
 
 ## 当前实现与部署计划
 
-`kvm-hub` 和独立 `kvm-mcp` 在启动时组装本地后端与识别器。预览、MCP 和模型可以独立测试。`kvmctl` 保留直接访问驱动的诊断能力。
+当前仅实现本机进程内后端（`kvm-hub`、`kvm-mcp`、`kvmctl`），预览走零拷贝原始帧，视觉模型（OCR 与布局）通过懒启动本地子进程运行。详细接口边界见 [ARCHITECTURE.md](ARCHITECTURE.md)。进入 Phase 2.5 网络化后按三类角色部署：
 
-- **预览与手动控制** 通过 `Video.Latest` 借用最新帧，紧凑 YUYV 直接交给原来的 MyGo 或 Wayland 路径。手动键鼠继续使用会话原有的合并队列。本地调用无需序列化、编码或进程间转发。
-- **视觉识别** 只依赖 `Frames.Status/Sample`。采集端按需提供独立的亮度图或彩色图，归还设备缓冲区后再做 OCR。采集代次和内容版本均未变化时可以复用亮度图。识别器仍由 `vision.PerceptionProvider` 注入。
-- **MCP 输入** 在工作站校验权限、单次观察和画面变化。`Actions.Perform` 每次接收一个完整动作。设备侧检查采集代次、尺寸和时效，持有控制权并执行整个动作，遇到取消或视频中断就释放。详见[离线性能对照](DESKTOP_PERFORMANCE.md)。
-
-下表列出部署目标。设备持有者、帧生命周期和未来节点协议约束见[架构说明](ARCHITECTURE.md)。当前只实现进程内设备后端，`-connect` 仍使用本机 Unix 套接字。独立网络节点和视频编码留在 Phase 2.5。
-
-| 组件 | 职责 | 部署方式 |
+| 组件 | 职责 | 部署形态 |
 | --- | --- | --- |
-| **KVM Node** | 独占采集卡与串口，分发原始帧，管理控制权、输入释放及可选硬件编码 | 控制机内嵌或独立无头 Linux 节点 |
-| **KVM Client** | MyGo 预览、键鼠透传、设备管理、人工接管 | 本地直接读取原始帧，远程通过 WebRTC 接收视频 |
-| **AI Gateway** | 本地 OCR、轻量视觉模型、动作验证和 MCP Server | 可与桌面端同机，嵌入式部署时优先放在工作站 |
+| **KVM Node (`cmd/kvm-node`)** | 独占采集卡与 ESP32-S3 HID，硬件编码、单持有者租约仲裁、鉴权审计与按需高清 ROI 接口 | 独立无头 Linux 节点（`CGO_ENABLED=0`），不驻留重型 AI 模型 |
+| **重型桌面端 (`kvm-hub` + `kvm-mcp`)** | MyGo 低延迟预览与手动控制，承载本地 GPU 布局模型、NPU OCR 与 MCP 服务 | 控制机本地直连，或通过远程适配器接入 `kvm-node` |
+| **轻量网页端（Browser SPA）** | WebRTC 实时预览、远程键鼠控制、显式抢占与紧急释放，可选极轻量局部抓图/小字 OCR | 浏览器直连 `kvm-node`，无需部署桌面端或重型模型 |
 
-本地模式下，三个组件可以共享进程内会话，预览无需编解码。远程模式下，节点负责采集、硬件编码和 HID 仲裁，计划用 Pion WebRTC 传输视频与输入。嵌入式选型先核实 USB 带宽和编码器输入格式。当前 1080p60 YUYV 的有效数据约为 **248.8 MB/s**，USB 2.0 无法承载这一模式。
-
-同一时刻只有一个控制者能发送输入。节点只为有效控制者续期，失焦、断线或接管时停止续期并释放按键。AI 默认接收带帧编号的 OCR 文字行和坐标摘要，必要时再取局部图或全图。执行点击前要复核目标区域。
-
-核心和无头 CLI 继续支持纯 Go 构建（`CGO_ENABLED=0 go build -o bin/ ./cmd/kvmctl`）。桌面端使用 cgo 启用 Wayland 扩展，可用 `CGO_ENABLED=0 go build -o bin/ ./cmd/kvm-hub` 构建兼容版。图形驱动、厂商编码库及推理服务的运行时依赖分别管理。桌面端、MCP 和诊断工具共用[根模块](go.mod)。
+核心、CLI 与独立 MCP 保持纯 Go 构建（`CGO_ENABLED=0`）；桌面端使用 cgo 启用 Wayland 扩展并保留无 cgo 兼容构建。
 
 ## 开发进度
 
 | 阶段 | 交付内容 | 状态 |
 | --- | --- | --- |
 | 0 | ESP32-S3 固件、串口协议和参考客户端 | 已完成 |
-| 1 | Go 本地设备后端、采集、HID、会话与 `kvmctl` | 已通过 ARM64 交叉构建与模拟中断测试，待板上和长时验收 |
-| 2 | MyGo 窗口内近程控制 | 已实现，待闭环与稳定性验收 |
-| 3 | 本地 MCP、区域 OCR、Java 摘要、跳转验证和受控输入 | 当前优先。继续验证实机识别、动作反馈和人工接管 |
-| 2.5 | 局域网 WebRTC 和硬件编码 | 本地 AI 闭环之后 |
-| 4+ | 嵌入式适配、多节点和跨平台扩展 | 计划中 |
+| 1 | Go 本地设备后端、强类型动作契约、采集、HID、会话与 `kvmctl` | 已通过 ARM64 交叉构建与模拟中断测试，待板上和长时验收 |
+| 2 | MyGo 窗口内近程控制与 Wayland EGL 加速 | 已实现，待闭环与稳定性验收 |
+| 3 | 本地 MCP、NPU PP-OCRv5、GPU VLM 布局 + 0.36 ms 门控缓存与受控输入 | 当前优先。继续完善跨帧隐藏窗记忆、实机闭环与人工接管 |
+| 2.5 | 无头 `kvm-node`、WebRTC 硬件编码与桌面/网页双端接入 | 本地 AI 闭环之后 |
+| 4+ | 嵌入式板级适配、多节点与跨平台扩展 | 计划中 |
 
 各阶段的交付物、依赖关系和验收方法见 [ROADMAP.md](ROADMAP.md)。
