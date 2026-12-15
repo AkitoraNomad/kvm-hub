@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -133,21 +134,34 @@ func TestBLEPairedTransport(t *testing.T) {
 	defer uart.Close()
 	peer := os.NewFile(uintptr(fd[1]), "pairing")
 	defer peer.Close()
+	var windows atomic.Int32
 	cancelled := make(chan struct{})
 	go func() {
 		lines := bufio.NewScanner(peer)
 		for lines.Scan() {
 			switch lines.Text() {
 			case "BT PAIR 60":
+				if windows.Add(1) > 1 {
+					fmt.Fprintln(peer, "ERR BUSY")
+					continue
+				}
 				fmt.Fprintln(peer, "OK ADDR="+boardAddr)
 			case "BT PASSKEY":
 				fmt.Fprintln(peer, "OK PASSKEY=001234")
 			case "BT STATUS":
-				fmt.Fprintln(peer, "OK ADDR="+boardAddr+" ON=1 BONDED=1 PAIR=0 LINK=1")
+				if f.paired.Load() {
+					fmt.Fprintln(peer, "OK ADDR="+boardAddr+" ON=1 BONDED=1 PAIR=0 LINK=1")
+				} else {
+					fmt.Fprintln(peer, "OK ADDR="+boardAddr+" ON=0 BONDED=0 PAIR=0 LINK=0")
+				}
 			case "BT CANCEL":
 				fmt.Fprintln(peer, "OK")
-				close(cancelled)
-				return
+				select {
+				case <-cancelled:
+					t.Error("unexpected BT CANCEL")
+				default:
+					close(cancelled)
+				}
 			default:
 				fmt.Fprintln(peer, "ERR SYNTAX")
 			}
@@ -155,14 +169,18 @@ func TestBLEPairedTransport(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	port, err := PairBLE(ctx, uart)
-	if err != nil || port != BLEPrefix+boardAddr {
+	port, existing, err := PairBLE(ctx, uart)
+	if err != nil || existing || port != BLEPrefix+boardAddr {
 		t.Fatal(port, err)
 	}
 	select {
 	case <-cancelled:
 	case <-ctx.Done():
 		t.Fatal("pairing window not closed")
+	}
+	again, existing, err := PairBLE(ctx, uart)
+	if err != nil || !existing || again != port || windows.Load() != 1 {
+		t.Fatal("expected reuse without another pairing window", again, existing, err)
 	}
 	if ports := BLEPorts(); len(ports) != 1 || ports[0] != port {
 		t.Fatal(ports)
@@ -187,6 +205,49 @@ func TestBLEPairedTransport(t *testing.T) {
 	}
 	if _, err := b.Command("PING"); !errors.Is(err, os.ErrClosed) {
 		t.Fatal(err)
+	}
+}
+
+func TestPairingPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		board            radioStatus
+		paired, existing bool
+		message          string
+	}{
+		{"first", radioStatus{}, false, false, ""},
+		{"connected", radioStatus{on: true, bonded: true, linked: true}, true, true, ""},
+		{"disconnected", radioStatus{on: true, bonded: true}, true, true, ""},
+		{"board only", radioStatus{on: true, bonded: true}, false, false, "开发板已有绑定"},
+		{"host only", radioStatus{on: true}, true, false, "仅本机"},
+		{"disabled", radioStatus{bonded: true}, true, false, "BT ON"},
+		{"in progress", radioStatus{on: true, pairing: true, linked: true}, false, false, "配对窗口已开启"},
+		{"other connection", radioStatus{on: true, linked: true}, false, false, "已有蓝牙连接"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := new(testBlueZ)
+			f.paired.Store(tc.paired)
+			all, _ := f.GetManagedObjects()
+			tc.board.addr = boardAddr
+			adapter, existing, err := pairingPlan(tc.board, all)
+			if tc.message != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.message) {
+					t.Fatal("expected", tc.message, "got", err)
+				}
+			} else if err != nil || adapter != adapterPath || existing != tc.existing {
+				t.Fatal(adapter, existing, err)
+			}
+		})
+	}
+}
+
+func TestPairingWithoutLocalBond(t *testing.T) {
+	f := new(testBlueZ)
+	f.paired.Store(true)
+	all, _ := f.GetManagedObjects()
+	all[devicePath][deviceIF]["Bonded"] = dbus.MakeVariant(false)
+	if _, existing, err := pairingPlan(radioStatus{addr: boardAddr, on: true, bonded: true}, all); existing || err == nil {
+		t.Fatal("missing local key was treated as a usable bond")
 	}
 }
 

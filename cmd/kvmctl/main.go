@@ -142,8 +142,11 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer uart.Close()
-		port, err := hid.PairBLE(ctx, uart)
+		port, existing, err := hid.PairBLE(ctx, uart)
 		if err == nil {
+			if existing {
+				fmt.Fprintln(os.Stderr, "此设备已配对，无需重复配对")
+			}
 			fmt.Println(port)
 		}
 		return err

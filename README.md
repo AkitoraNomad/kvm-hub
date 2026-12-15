@@ -21,7 +21,7 @@ KVM-Hub 通过 USB 采集卡查看目标机的 HDMI 画面，通过 ESP32-S3 模
 | 控制机 | CH340，`1a86:7523` | `/dev/ttyUSB0`，115200 8N1，收发 ASCII 命令 |
 | 目标机 | ESP32-S3 原生 USB，`303a:4004` | 接收键盘与绝对鼠标报告 |
 
-控制侧支持[串口配对与 BLE 连接](esp32-s3/BLE.md)。原串口板仍可照常使用。启用蓝牙需刷写新版固件，控制机使用 Linux BlueZ。配对后在「设备与显示」选择键鼠连接，也可以传 `-port ble://AA:BB:CC:DD:EE:FF`。
+控制侧支持[串口配对与 BLE 连接](esp32-s3/BLE.md)。原串口板仍可照常使用。启用蓝牙需刷写新版固件，控制机使用 Linux BlueZ。重复点击「通过串口配对蓝牙」会检查并复用已有配对，点击「应用并重连」才切换连接。也可以传 `-port ble://AA:BB:CC:DD:EE:FF`。
 
 设备编号可能随插拔变化。分接两台电脑前，按开发板的[接线说明](esp32-s3/PROTOCOL.md#connect)确认双 USB 供电方式。固件构建和刷写见[操作指南](esp32-s3/BUILD_FLASH.md)。
 
@@ -104,9 +104,7 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 
 如果按住字母键后触控板暂停响应，而外接鼠标正常，先检查宿主机的[打字防误触](https://wayland.freedesktop.org/libinput/doc/latest/palm-detection.html#disable-while-typing)。它可能在应用收到事件前就过滤了触控板输入。Wayland 快捷键锁定不会解除这个限制。
 
-KDE 下点击「启用键鼠」后，可在控制工具栏点 **「触控板并用」**。每次接管都默认关闭此选项。开启后，程序通过 KWin 临时关闭宿主机触控板的全局打字防误触。再次点击、F10 释放、失焦或设备断连时恢复。若系统原本已关闭防误触，程序保留原设置。其他桌面可在宿主机的触控板设置中手动调整。
-
-若程序被强制终止或触控板被拔出，自动恢复可能失败。请在 KDE 系统设置的触控板页面检查「打字时禁用触控板」。
+在 KDE 下，可在系统设置的触控板页面检查「打字时禁用触控板」。KVM Hub 不修改宿主机的触控板设置。
 
 ### Wayland 快捷键锁定
 
@@ -163,8 +161,6 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 go vet ./...
 # 只用合成画面的原生着色器测试
 sh internal/wayland/testdata/pixels.sh
-# 可选，只读检查 KDE 当前启用打字防误触的触控板
-KVM_TEST_KWIN=1 go test -v -count=1 -run TestProbeTouchpad ./internal/kwin
 # 可选，在 Wayland 桌面短暂申请并释放快捷键锁定，验证视频层缩放与重建
 CGO_ENABLED=1 go run ./internal/wayland/testdata/probe
 # 可选，使用 Mesa 软件渲染和 EGL 比对 Shader 输出

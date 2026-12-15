@@ -256,37 +256,6 @@ func syntheticWindow(t *testing.T) (*app, *bridge) {
 	return a, b
 }
 
-func TestTouchpadLease(t *testing.T) {
-	a, _ := syntheticWindow(t)
-	starts, restores := 0, 0
-	a.allowTouchpad = func() (func() error, error) {
-		starts++
-		return func() error { restores++; return nil }, nil
-	}
-	tt := ui.NewTester(a.view, 880, 520)
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
-		}
-	}
-	click("启用键鼠")
-	if starts != 0 {
-		t.Fatal("unexpected override")
-	}
-	click("触控板并用")
-	click("触控板并用")
-	if starts != 1 || restores != 1 || a.input.lease == 0 {
-		t.Fatal("manual toggle", starts, restores)
-	}
-	click("触控板并用")
-	tt.Key(0, ui.KeyF10)
-	a.input.release()
-	if starts != 2 || restores != 2 || a.input.lease != 0 {
-		t.Fatal("F10", starts, restores)
-	}
-}
-
 func TestControlWindow(t *testing.T) {
 	a, b := syntheticWindow(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -366,13 +335,11 @@ func TestShortcutLock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	restores := 0
-	i.restoreTouchpad = func() { restores++ }
 	l.state = wayland.Inactive
 	i.handle(ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeKeyA}, kvm.Viewport{})
 	i.release()
 	s.Close()
-	if i.lease != 0 || restores != 1 || l.restores != 1 || !slices.Equal(b.log, []string{"KEYDOWN #227", "KEYUP #227", "RELEASE"}) {
+	if i.lease != 0 || l.restores != 1 || !slices.Equal(b.log, []string{"KEYDOWN #227", "KEYUP #227", "RELEASE"}) {
 		t.Fatal(l, b.log)
 	}
 }
@@ -540,15 +507,15 @@ func TestReadOnlyMCPPreview(t *testing.T) {
 
 type pairableBridge struct {
 	*local.Control
-	result chan string
+	result chan pairResult
 }
 
-func (b *pairableBridge) PairBLE(ctx context.Context) (string, error) {
+func (b *pairableBridge) PairBLE(ctx context.Context) (string, bool, error) {
 	select {
-	case port := <-b.result:
-		return port, nil
+	case result := <-b.result:
+		return result.port, result.existing, result.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", false, ctx.Err()
 	}
 }
 
@@ -556,7 +523,7 @@ func TestBLESettings(t *testing.T) {
 	a, _ := syntheticWindow(t)
 	a.cfg.Port = "/dev/test"
 	a.home, a.ocr = true, sampleOCR{}
-	b := &pairableBridge{a.input.session.(*local.Control), make(chan string, 1)}
+	b := &pairableBridge{a.input.session.(*local.Control), make(chan pairResult, 1)}
 	a.input.session = b
 	tt := ui.NewTester(a.view, 1120, 720)
 	click := func(s string) {
@@ -587,8 +554,20 @@ func TestBLESettings(t *testing.T) {
 	}
 	click("通过串口配对蓝牙")
 	const port = "ble://AA:BB:CC:DD:EE:FF"
-	b.result <- port
+	b.result <- pairResult{port: port}
 	wait()
+	if !slices.Contains(tt.Texts(), "蓝牙配对成功，点击「应用并重连」切换到蓝牙") {
+		t.Fatal(tt.Texts())
+	}
+	a.draft.Port = a.cfg.Port
+	n := len(a.ports)
+	tt.Frame()
+	click("通过串口配对蓝牙")
+	b.result <- pairResult{port: port, existing: true}
+	wait()
+	if len(a.ports) != n || !slices.Contains(tt.Texts(), "此设备已配对，无需重复配对。点击「应用并重连」切换到蓝牙") {
+		t.Fatal(a.ports, tt.Texts())
+	}
 	if a.draft.Port != port || !slices.Contains(a.ports, port) || a.cfg.Port != "/dev/test" || a.input.session != b {
 		t.Fatal("expected BLE draft and unchanged wired session", a.draft.Port, a.cfg.Port, a.ports)
 	}

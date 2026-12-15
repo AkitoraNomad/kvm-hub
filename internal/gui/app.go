@@ -20,7 +20,6 @@ import (
 	"kvm-hub/internal/backend"
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/kvm"
-	"kvm-hub/internal/kwin"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/wayland"
 )
@@ -31,8 +30,9 @@ type connection struct {
 }
 
 type pairResult struct {
-	port string
-	err  error
+	port     string
+	existing bool
+	err      error
 }
 
 type app struct {
@@ -52,7 +52,6 @@ type app struct {
 	saving            chan string
 	reopen            bool
 	input             input
-	allowTouchpad     func() (func() error, error)
 	preview           preview
 	panel             bool
 	devices, ports    []string
@@ -235,8 +234,8 @@ func (a *app) pairBLE(pairer backend.BLEPairer) {
 	a.pairing = ch
 	a.notice = ""
 	go func() {
-		port, err := pairer.PairBLE(ctx)
-		ch <- pairResult{port, err}
+		port, existing, err := pairer.PairBLE(ctx)
+		ch <- pairResult{port, existing, err}
 	}()
 }
 
@@ -254,13 +253,17 @@ func (a *app) poll() {
 		if a.pairCancel != nil {
 			a.cancelPairing()
 			if result.err != nil {
-				a.notice = "蓝牙配对失败 · " + result.err.Error()
+				a.notice = "蓝牙配对 · " + result.err.Error()
 			} else if a.panel {
 				if !slices.Contains(a.ports, result.port) {
 					a.ports = append(a.ports, result.port)
 				}
 				a.draft.Port = result.port
-				a.notice = "蓝牙已配对，点击「应用并重连」切换连接"
+				if result.existing {
+					a.notice = "此设备已配对，无需重复配对。点击「应用并重连」切换到蓝牙"
+				} else {
+					a.notice = "蓝牙配对成功，点击「应用并重连」切换到蓝牙"
+				}
 			}
 		}
 	default:
@@ -500,9 +503,6 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration, lau
 		return errors.New("missing device backend")
 	}
 	a := &app{driver: launch.Backend, cfg: cfg, timed: duration > 0, theme: ui.DarkTheme(), lastTick: time.Now()}
-	if slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "KDE") {
-		a.allowTouchpad = kwin.AllowWhileTyping
-	}
 	a.home = duration == 0 && !launch.Desktop
 	a.display.Store(!a.home)
 	a.images = launch.Images

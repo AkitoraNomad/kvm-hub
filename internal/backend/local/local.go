@@ -63,13 +63,13 @@ func NewControl(frames backend.Frames, dev hid.Device) *Control {
 	return &Control{Session: kvm.NewSession(dev), frames: frames, device: dev}
 }
 
-func (c *Control) PairBLE(ctx context.Context) (string, error) {
+func (c *Control) PairBLE(ctx context.Context) (string, bool, error) {
 	uart, ok := c.device.(*hid.Bridge)
 	if !ok {
-		return "", errors.New("pairing requires a wired serial port")
+		return "", false, errors.New("pairing requires a wired serial port")
 	}
 	if c.State().Lease != 0 {
-		return "", errors.New("release control before pairing")
+		return "", false, errors.New("release control before pairing")
 	}
 	return hid.PairBLE(ctx, uart)
 }
