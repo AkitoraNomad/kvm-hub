@@ -284,6 +284,7 @@ IDEA 文档浮层可能截走滚轮。确认可以关闭浮层后按 Esc，再�
 | `target or screen changed …` | 复核流、尺寸、有效区域和目标。一般拒绝目标区域超过亮度容差的变化及有效区域超过 2% 的变化。导航键可容忍上述光标竖条，悬停扫描首次移动后在全局检查中扣除提示框区域。等重绘结束后重新观察 |
 | `video unavailable or stale …` | 检查 `kvm_status`。本地取样要求最近一次采集距今小于 750 ms。静态画面仍会刷新时间戳。采集重开后旧观察失效 |
 | `control unavailable or busy` | 查看当前控制者和正在执行的动作。人工操作结束后重新取得授权并观察 |
+| `duplicate or out-of-order action sequence` | 节点按 `(Principal, Session)` 校验单调序号，绝不重放旧序号。重新建立会话（如重连客户端）并重新观察后分配新序号 |
 | `dial unix …/mcp.sock: connect: no such file or directory` | 检查 GUI 是否已启动服务、用户和运行目录是否相同。`-connect` 不会自动打开硬件。服务恢复后重连并重新观察 |
 | `delivery uncertain` 或连接中断 | 停止发送输入，检查设备、当前焦点与屏幕结果。必要时由人工接管。不要自动重发点击、按键或文本 |
 

@@ -38,7 +38,7 @@
 | `backend.Video` | 预览与采集管理 | `Run` 随上下文结束；`Latest` 零拷贝借出最新帧引用，用完 `Release` |
 | `backend.Frames` / `RegionFrames` | [视觉引擎](internal/vision/observe.go) | `Status` 读缓存不阻塞；`Sample` / `SampleRegion(SampleSpec)` 交付脱离驱动缓冲的整帧或局部 ROI 像素 |
 | `backend.Manual` | [GUI 输入](internal/gui/input.go) | 共享单持有者租约与合并队列，不阻塞 UI 线程 |
-| `backend.Actions` | [MCP](internal/mcp/actions.go) | 接收强类型 `ActionKind`、`Principal`、单调 `Seq`、`Stamp` 与相对 `MaxAge`；返回结构化 `backend.ErrorCode` |
+| `backend.Actions` | [MCP](internal/mcp/actions.go) | 接收强类型 `ActionKind`、`Principal`、会话级 `Session` 与单调 `Seq`、`Stamp` 与相对 `MaxAge`；执行失败返回结构化 `backend.ErrorCode` |
 | [`layout.Provider`](internal/layout/desktop.go) / `ColorProvider` | [布局跟踪器](internal/vision/desktop.go) | 无状态单帧检测，与 OCR 通道解耦；仅门控未命中时按需取同帧 RGB，失败经熔断退避自动回退 `layout.Windows` |
 | `vision.PerceptionProvider` | 视觉引擎 | 无状态选区 OCR，可选 `BlockProvider`；进程外协议见 [VISION.md](VISION.md#进程外工作协议-v1) |
 
@@ -58,9 +58,9 @@
 
 ### 输入、错误分类与中断
 
-1. MCP 校验权限、消费一次性 `frame_id`、复核目标与画面，随后构造含 `ActionKind`、`Principal` 和单调 `Seq` 的完整 `backend.Action` 提交给 `Actions.Perform`。
-2. [本地动作执行器](internal/backend/local/action.go)完全按**设备侧自身单调时钟**校验 `Stamp` 与相对 `MaxAge`（不依赖调用方墙钟），拦截重复/乱序 `Seq`，在单次租约（1.2 s 有效期，按住期间每 500 ms 续期，固件另有 ~2 s 看门狗）内展开并执行整次手势。
-3. 所有后端失败统一归类为结构化 `backend.ErrorCode`：`InvalidInput`、`StaleFrame`、`ControlBusy`、`Unauthorized` 发生于触碰 HID 之前；执行中途断流、租约撤销或串口异常返回 `LeaseRevoked` / `DeliveryUncertain`（`SafeToRetry == false`），严禁自动重放。
+1. MCP 校验权限、消费一次性 `frame_id`、复核目标与画面，随后构造含 `ActionKind`、`Principal`、本次服务实例随机 `Session` 和单调 `Seq` 的完整 `backend.Action` 提交给 `Actions.Perform`。
+2. [本地动作执行器](internal/backend/local/action.go)完全按**设备侧自身单调时钟**校验 `Stamp` 与相对 `MaxAge`（不依赖调用方墙钟），在成功获取单持有者租约（1.2 s 有效期，按住期间每 500 ms 续期，固件另有 ~2 s 看门狗）后才按 `(Principal, Session)` 校验并推进 `Seq` 高水位，确保预检或 `ControlBusy` 失败不消耗序号，也避免服务重启后被旧序号阻塞。
+3. `backend.ErrorCode` 已定义 `InvalidInput`、`StaleFrame`、`ControlBusy`、`Canceled`、`DuplicateSeq`、`LeaseRevoked`、`DeliveryUncertain` 与预留给未来网络节点鉴权的 `Unauthorized`。当前本地 `Perform` 路径均返回结构化 `backend.Error`：触碰 HID 前的 `InvalidInput` / `StaleFrame` / `ControlBusy` / `Canceled` 可安全重试；`DuplicateSeq` 及执行中途断流、取消、租约撤销或串口异常导致的 `LeaseRevoked` / `DeliveryUncertain` 均满足 `SafeToRetry == false`，严禁自动重放（`ErrUnauthorized` 尚未由本地执行器返回，设备打开与配对错误仍保持底层传输错误）。
 
 ## 未来网络化与双形态客户端边界
 

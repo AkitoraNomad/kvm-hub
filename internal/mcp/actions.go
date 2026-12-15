@@ -15,11 +15,12 @@ import (
 )
 
 type controller struct {
-	mu     sync.Mutex
-	closed bool
-	last   time.Time
-	seq    uint64
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	closed  bool
+	last    time.Time
+	session string
+	seq     uint64
+	cancel  context.CancelFunc
 }
 
 func (g *Gateway) cancelInput(close bool) {
@@ -312,6 +313,9 @@ func (g *Gateway) perform(ctx context.Context, current vision.Sample, a backend.
 	a.Active = current.Active
 	if a.Principal == "" {
 		a.Principal = "mcp"
+	}
+	if a.Session == "" {
+		a.Session = g.control.session
 	}
 
 	// Count each dispatch, including scan moves and uncertain deliveries.

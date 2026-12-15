@@ -51,6 +51,18 @@ func (Provider) OpenControl(frames backend.Frames, port string, requireIdle bool
 	return NewControl(frames, b), nil
 }
 
+type seqKey struct {
+	principal string
+	session   string
+}
+
+type seqEntry struct {
+	key seqKey
+	seq uint64
+}
+
+const maxSeqSessions = 64
+
 // Control embeds the existing session so manual input keeps its coalescing
 // queue and does not go through the higher-level action executor.
 type Control struct {
@@ -58,7 +70,7 @@ type Control struct {
 	frames  backend.Frames
 	device  hid.Device
 	seqMu   sync.Mutex
-	lastSeq map[string]uint64
+	lastSeq []seqEntry // bounded LRU of high-water marks per (principal, session)
 }
 
 // NewControl takes ownership of the device. The video source is borrowed.
@@ -66,19 +78,30 @@ func NewControl(frames backend.Frames, dev hid.Device) *Control {
 	return &Control{Session: kvm.NewSession(dev), frames: frames, device: dev}
 }
 
-func (c *Control) checkSeq(principal string, seq uint64) error {
+func (c *Control) checkAndAdvanceSeq(principal, session string, seq uint64) error {
 	if seq == 0 {
 		return nil
 	}
+	key := seqKey{principal: principal, session: session}
 	c.seqMu.Lock()
 	defer c.seqMu.Unlock()
-	if c.lastSeq == nil {
-		c.lastSeq = make(map[string]uint64, 2)
+	for i := len(c.lastSeq) - 1; i >= 0; i-- {
+		if c.lastSeq[i].key == key {
+			if seq <= c.lastSeq[i].seq {
+				return &backend.Error{Code: backend.ErrDuplicateSeq, Message: "duplicate or out-of-order action sequence"}
+			}
+			entry := seqEntry{key: key, seq: seq}
+			copy(c.lastSeq[i:], c.lastSeq[i+1:])
+			c.lastSeq[len(c.lastSeq)-1] = entry
+			return nil
+		}
 	}
-	if seq <= c.lastSeq[principal] {
-		return &backend.Error{Code: backend.ErrStaleFrame, Message: "duplicate or out-of-order action sequence"}
+	if len(c.lastSeq) >= maxSeqSessions {
+		copy(c.lastSeq, c.lastSeq[1:])
+		c.lastSeq[len(c.lastSeq)-1] = seqEntry{key: key, seq: seq}
+		return nil
 	}
-	c.lastSeq[principal] = seq
+	c.lastSeq = append(c.lastSeq, seqEntry{key: key, seq: seq})
 	return nil
 }
 

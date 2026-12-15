@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"image"
 	"slices"
 	"testing"
@@ -100,8 +101,13 @@ func TestRejectInvalidActionBeforeLease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrControlBusy) || c.State().Lease != id {
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrControlBusy) || !backend.SafeToRetry(err) || c.State().Lease != id {
 			t.Fatalf("manual lease disturbed or wrong error: %v", err)
+		}
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := c.Perform(canceled, a); !backend.IsCode(err, backend.ErrCanceled) || !backend.SafeToRetry(err) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected retryable ErrCanceled wrapping context.Canceled, got %v", err)
 		}
 	})
 }
@@ -111,23 +117,47 @@ func TestActionSequenceDeduplication(t *testing.T) {
 		_, c, a := setup(t)
 		defer c.Close()
 		a.Kind = backend.ActionMove
+		a.Session = "sess-1"
+
+		// ControlBusy before HID dispatch must NOT advance the sequence high-water mark.
+		lease, err := c.Acquire("local")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Seq = 1
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrControlBusy) || !backend.SafeToRetry(err) {
+			t.Fatalf("expected retryable ControlBusy, got %v", err)
+		}
+		c.ReleaseLease(lease)
+		synctest.Wait()
+
+		// Retrying the exact same Seq after the manual lease is released must succeed.
+		if err := c.Perform(t.Context(), a); err != nil {
+			t.Fatalf("retry with same seq after ControlBusy failed: %v", err)
+		}
+		synctest.Wait()
+
+		// Duplicate and older sequences in the same session return non-retryable ErrDuplicateSeq.
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrDuplicateSeq) || backend.SafeToRetry(err) {
+			t.Fatalf("expected non-retryable DuplicateSeq for duplicate seq, got %v", err)
+		}
+		synctest.Wait()
 		a.Seq = 10
 		if err := c.Perform(t.Context(), a); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		// Duplicate and older sequences for the same principal must be rejected.
-		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrStaleFrame) {
-			t.Fatalf("expected StaleFrame for duplicate seq, got %v", err)
-		}
 		a.Seq = 9
-		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrStaleFrame) {
-			t.Fatalf("expected StaleFrame for older seq, got %v", err)
+		if err := c.Perform(t.Context(), a); !backend.IsCode(err, backend.ErrDuplicateSeq) || backend.SafeToRetry(err) {
+			t.Fatalf("expected non-retryable DuplicateSeq for older seq, got %v", err)
 		}
-		// Higher sequence succeeds.
-		a.Seq = 11
+		synctest.Wait()
+
+		// A new session for the same principal starts a fresh sequence namespace (e.g. GUI service restart).
+		a.Session = "sess-2"
+		a.Seq = 1
 		if err := c.Perform(t.Context(), a); err != nil {
-			t.Fatal(err)
+			t.Fatalf("fresh session should accept seq=1, got %v", err)
 		}
 	})
 }
@@ -154,8 +184,11 @@ func TestDragInterrupted(t *testing.T) {
 				if err == nil || c.State().Lease != 0 || !slices.Equal(f.lines, []string{"ABS 0 0", "DOWN LEFT", "RELEASE"}) {
 					t.Fatal(err, c.State(), f.lines)
 				}
-				if name != "cancel" && (!backend.IsCode(err, backend.ErrDeliveryUncertain) || backend.SafeToRetry(err)) {
+				if !backend.IsCode(err, backend.ErrDeliveryUncertain) || backend.SafeToRetry(err) {
 					t.Fatalf("expected non-retryable DeliveryUncertain, got %v", err)
+				}
+				if name == "cancel" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected mid-action cancel to wrap context.Canceled, got %v", err)
 				}
 				c.Close()
 				if !f.closed {

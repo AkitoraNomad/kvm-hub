@@ -4,10 +4,13 @@ import (
 	"context"
 	"image"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kvm-hub/internal/backend"
+	"kvm-hub/internal/backend/local"
 	"kvm-hub/internal/capture"
+	"kvm-hub/internal/hid"
 	"kvm-hub/internal/kvm"
 	"kvm-hub/internal/vision"
 )
@@ -55,9 +58,50 @@ func TestSampleOnlyBackend(t *testing.T) {
 		t.Fatal(res, err, e)
 	}
 	a := e.requests[0]
-	if a.Stamp != origin || a.Size != image.Pt(64, 32) || a.Active != obs.Active.Rect() || a.Text != text || a.Kind != backend.ActionType || a.Principal != "mcp" || a.Seq != 1 {
+	if a.Stamp != origin || a.Size != image.Pt(64, 32) || a.Active != obs.Active.Rect() || a.Text != text || a.Kind != backend.ActionType || a.Principal != "mcp" || a.Session == "" || a.Seq != 1 {
 		t.Fatal(a)
 	}
+}
+
+type noopHID struct{}
+
+func (noopHID) Command(cmd string) (string, error) {
+	if cmd == "STATUS" {
+		return "OK " + (hid.Status{USB: 1}).String(), nil
+	}
+	return "OK", nil
+}
+
+// Mirrors GUI stopService + startService: replacing Gateway while keeping the
+// same long-lived local.Control must not reject the new Gateway's early actions.
+func TestGatewayRestartContinuesInputOnSharedControl(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		e := &endpoint{stamp: capture.Stamp{Generation: 3, Version: 1}}
+		ctrl := local.NewControl(e, noopHID{})
+		defer ctrl.Close()
+		synctest.Wait()
+
+		runTwo := func() {
+			v := vision.New(e, image.Rectangle{}, &desktop{})
+			g := New(v, Options{Input: ctrl})
+			defer g.cancelInput(true)
+			for i := 0; i < 2; i++ {
+				obs, err := v.Observe(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := g.act(ctx, target{FrameID: obs.ID, SkipWait: true, Point: []int{12, 10}}, backend.Action{Kind: backend.ActionClick})
+				if err != nil || !res.Acknowledged {
+					t.Fatalf("action %d failed: res=%+v err=%v", i+1, res, err)
+				}
+				synctest.Wait()
+			}
+		}
+
+		runTwo() // Gateway #1 sends Seq 1, 2
+		runTwo() // Gateway #2 restarts at Seq 1, 2 on the same local.Control
+	})
 }
 
 func TestReconnectInvalidatesAction(t *testing.T) {

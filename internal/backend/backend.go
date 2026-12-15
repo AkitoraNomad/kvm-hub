@@ -48,9 +48,11 @@ const (
 	ErrInvalidInput      ErrorCode = "invalid_input"
 	ErrStaleFrame        ErrorCode = "stale_frame"
 	ErrControlBusy       ErrorCode = "control_busy"
+	ErrCanceled          ErrorCode = "canceled"
+	ErrDuplicateSeq      ErrorCode = "duplicate_seq"
 	ErrLeaseRevoked      ErrorCode = "lease_revoked"
 	ErrDeliveryUncertain ErrorCode = "delivery_uncertain"
-	ErrUnauthorized      ErrorCode = "unauthorized"
+	ErrUnauthorized      ErrorCode = "unauthorized" // reserved for remote node authorization
 )
 
 // Error pairs a machine-readable ErrorCode with a human-readable message.
@@ -86,11 +88,12 @@ func IsCode(err error, code ErrorCode) bool {
 	return CodeOf(err) == code
 }
 
-// SafeToRetry reports whether an error failed strictly before touching HID.
-// DeliveryUncertain and LeaseRevoked are never safe to retry automatically.
+// SafeToRetry reports whether an error failed strictly before touching HID and
+// can be retried after resolving the precondition. DuplicateSeq, DeliveryUncertain
+// and LeaseRevoked are never safe to retry automatically.
 func SafeToRetry(err error) bool {
 	switch CodeOf(err) {
-	case ErrInvalidInput, ErrStaleFrame, ErrControlBusy, ErrUnauthorized:
+	case ErrInvalidInput, ErrStaleFrame, ErrControlBusy, ErrUnauthorized, ErrCanceled:
 		return true
 	default:
 		return false
@@ -149,12 +152,14 @@ const MaxText = 192
 // Action is one operation against the frame checked immediately before input.
 // Points are in capture pixels. Freshness is enforced strictly against the
 // device owner's monotonic clock via Stamp and relative MaxAge (never a client
-// wall clock). Principal and monotonic Seq identify the caller for multi-client
-// arbitration and duplicate/out-of-order rejection.
+// wall clock). Principal identifies the caller for arbitration/audit, Session
+// scopes monotonic Seq to a non-reusable client session, and Seq (>0) enables
+// duplicate/out-of-order rejection once the input lease is acquired.
 type Action struct {
 	Kind                 ActionKind
 	Principal            string        // caller identity (e.g. "mcp", "web/user"); defaults to "mcp"
-	Seq                  uint64        // optional monotonic per-principal sequence (>0 enables dedup/order check)
+	Session              string        // optional non-reusable client session ID scoping Seq
+	Seq                  uint64        // optional monotonic per-(Principal, Session) sequence (>0 enables dedup/order check)
 	Stamp                capture.Stamp // node-issued stream generation and frame version
 	MaxAge               time.Duration // optional relative freshness limit against node clock (0 = default capture.FreshLimit)
 	Size                 image.Point

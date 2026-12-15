@@ -103,7 +103,7 @@ func (c *Control) validVideo(a backend.Action) bool {
 // disconnected or replaced feed never executes the tail of an action.
 func (c *Control) Perform(ctx context.Context, a backend.Action) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return &backend.Error{Code: backend.ErrCanceled, Message: "action canceled before HID dispatch", Err: err}
 	}
 	if a.MaxAge < 0 || a.Active.Dx() < 2 || a.Active.Dy() < 2 || !a.Active.In(image.Rectangle{Max: a.Size}) {
 		return &backend.Error{Code: backend.ErrInvalidInput, Message: "invalid action bounds or freshness limit"}
@@ -119,14 +119,14 @@ func (c *Control) Perform(ctx context.Context, a backend.Action) error {
 	if principal == "" {
 		principal = "mcp"
 	}
-	if err := c.checkSeq(principal, a.Seq); err != nil {
-		return err
-	}
 	id, err := c.Acquire(principal)
 	if err != nil {
 		return &backend.Error{Code: backend.ErrControlBusy, Message: err.Error(), Err: err}
 	}
 	defer c.ReleaseLease(id)
+	if err := c.checkAndAdvanceSeq(principal, a.Session, a.Seq); err != nil {
+		return err
+	}
 	for i, cmd := range cmds {
 		if a.Kind == backend.ActionDoubleClick && i == 2 || a.Kind == backend.ActionDrag && i >= 2 {
 			pause := 15 * time.Millisecond
@@ -135,7 +135,7 @@ func (c *Control) Perform(ctx context.Context, a backend.Action) error {
 			}
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return &backend.Error{Code: backend.ErrDeliveryUncertain, Message: "input canceled mid-action, delivery uncertain; do not retry", Err: ctx.Err()}
 			case <-time.After(pause):
 			}
 		}
