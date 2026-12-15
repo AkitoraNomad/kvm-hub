@@ -100,6 +100,14 @@ CGO_ENABLED=1 go build -o bin/ ./cmd/...
 3. 用「校准」显示五个参考点。有黑边时用采集帧像素填写有效区域 `x,y,width,height`，也可传 `-active`。窗口留白和有效区域外的点击会被丢弃。截图以 PNG 保存到用户主目录。
 4. 点击「启用键鼠」。若 MCP 服务已获键鼠权限，选择「停止并接管」会断开客户端并切换到本地控制。选择「继续预览」或按 Esc 保留服务。只读 MCP 可与本地控制同时使用。**按 F10 或点击「释放控制」即可退出控制。** 要向目标发送 F10 或本地桌面拦截的组合键，请用控制工具栏。失焦、隐藏、最小化、切换设备、视频中断时撤销控制。恢复连接后需重新启用。
 
+### 打字时使用触控板
+
+如果按住字母键后触控板暂停响应，而外接鼠标正常，先检查宿主机的[打字防误触](https://wayland.freedesktop.org/libinput/doc/latest/palm-detection.html#disable-while-typing)。它可能在应用收到事件前就过滤了触控板输入。Wayland 快捷键锁定不会解除这个限制。
+
+KDE 下点击「启用键鼠」后，可在控制工具栏点 **「触控板并用」**。每次接管都默认关闭此选项。开启后，程序通过 KWin 临时关闭宿主机触控板的全局打字防误触。再次点击、F10 释放、失焦或设备断连时恢复。若系统原本已关闭防误触，程序保留原设置。其他桌面可在宿主机的触控板设置中手动调整。
+
+若程序被强制终止或触控板被拔出，自动恢复可能失败。请在 KDE 系统设置的触控板页面检查「打字时禁用触控板」。
+
 ### Wayland 快捷键锁定
 
 在原生 Wayland 的 GTK 3 窗口中点击「启用键鼠」，程序会为当前窗口和默认键盘请求[抑制桌面快捷键](https://wayland.app/protocols/keyboard-shortcuts-inhibit-unstable-v1)。看到 **「快捷键已锁定」** 后再使用 Super、Alt+Tab 等组合键。只有窗口获得焦点且持有控制权时才会申请。预览和后台窗口不监听全局键盘。
@@ -155,6 +163,8 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=1 go vet ./...
 # 只用合成画面的原生着色器测试
 sh internal/wayland/testdata/pixels.sh
+# 可选，只读检查 KDE 当前启用打字防误触的触控板
+KVM_TEST_KWIN=1 go test -v -count=1 -run TestProbeTouchpad ./internal/kwin
 # 可选，在 Wayland 桌面短暂申请并释放快捷键锁定，验证视频层缩放与重建
 CGO_ENABLED=1 go run ./internal/wayland/testdata/probe
 # 可选，使用 Mesa 软件渲染和 EGL 比对 Shader 输出

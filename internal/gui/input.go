@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"log"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -15,6 +16,7 @@ type input struct {
 	takeoverUntil   time.Time
 	session         backend.Control
 	shortcuts       wayland.ShortcutLock
+	restoreTouchpad func()
 	lease           kvm.Lease
 	x, y            int
 	positioned      bool
@@ -65,6 +67,28 @@ func (i *input) lockState() wayland.LockState {
 	return i.shortcuts.State()
 }
 
+func (a *app) toggleTouchpad() {
+	if a.input.lease == 0 || a.allowTouchpad == nil {
+		return
+	}
+	if restore := a.input.restoreTouchpad; restore != nil {
+		a.input.restoreTouchpad = nil
+		restore()
+		return
+	}
+	restore, err := a.allowTouchpad()
+	if err != nil {
+		a.notice = "触控板 · " + err.Error()
+		return
+	}
+	a.input.restoreTouchpad = func() {
+		if err := restore(); err != nil {
+			a.notice = "请在 KDE 系统设置中检查打字防误触，恢复失败 · " + err.Error()
+			log.Print(a.notice)
+		}
+	}
+}
+
 func (i *input) release() {
 	if i.shortcuts != nil {
 		i.shortcuts.Restore()
@@ -72,7 +96,11 @@ func (i *input) release() {
 	if i.session != nil && i.lease != 0 {
 		i.session.ReleaseLease(i.lease)
 	}
+	restore := i.restoreTouchpad
 	*i = input{session: i.session}
+	if restore != nil {
+		restore()
+	}
 }
 
 func (i *input) check(err error) {

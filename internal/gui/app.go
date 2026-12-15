@@ -20,6 +20,7 @@ import (
 	"kvm-hub/internal/backend"
 	"kvm-hub/internal/capture"
 	"kvm-hub/internal/kvm"
+	"kvm-hub/internal/kwin"
 	"kvm-hub/internal/settings"
 	"kvm-hub/internal/wayland"
 )
@@ -51,6 +52,7 @@ type app struct {
 	saving            chan string
 	reopen            bool
 	input             input
+	allowTouchpad     func() (func() error, error)
 	preview           preview
 	panel             bool
 	devices, ports    []string
@@ -498,6 +500,9 @@ func Run(ctx context.Context, cfg settings.Settings, duration time.Duration, lau
 		return errors.New("missing device backend")
 	}
 	a := &app{driver: launch.Backend, cfg: cfg, timed: duration > 0, theme: ui.DarkTheme(), lastTick: time.Now()}
+	if slices.Contains(strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":"), "KDE") {
+		a.allowTouchpad = kwin.AllowWhileTyping
+	}
 	a.home = duration == 0 && !launch.Desktop
 	a.display.Store(!a.home)
 	a.images = launch.Images

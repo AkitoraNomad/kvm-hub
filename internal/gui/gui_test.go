@@ -80,6 +80,11 @@ func TestInput(t *testing.T) {
 		{Kind: ui.InputKeyDown, Code: ui.CodeShiftRight},
 		{Kind: ui.InputKeyDown, Code: ui.CodeKeyA},
 		{Kind: ui.InputKeyDown, Code: ui.CodeKeyA, Repeat: true},
+		{Kind: ui.InputPointerDown, X: 0, Y: 0},
+		{Kind: ui.InputPointerMove, X: 1919, Y: 1079},
+		{Kind: ui.InputPointerUp, X: -1},
+		{Kind: ui.InputScroll, Precise: true, DY: 20},
+		{Kind: ui.InputScroll, Precise: true, DY: 20},
 		{Kind: ui.InputKeyUp, Code: ui.CodeKeyA},
 		{Kind: ui.InputKeyUp, Code: ui.CodeShiftRight},
 		{Kind: ui.InputScroll, DY: -40},
@@ -88,7 +93,9 @@ func TestInput(t *testing.T) {
 			t.Fatal(ev)
 		}
 	}
-	want := []string{"ABS 16392 16399", "DOWN LEFT", "UP LEFT", "KEYDOWN #229", "KEYDOWN #4", "KEYUP #4", "KEYUP #229", "ABS 0 0", "WHEEL 1 0"}
+	want := []string{"ABS 16392 16399", "DOWN LEFT", "UP LEFT", "KEYDOWN #229", "KEYDOWN #4",
+		"ABS 0 0", "DOWN LEFT", "ABS 32767 32767", "UP LEFT", "ABS 0 0", "WHEEL -1 0",
+		"KEYUP #4", "KEYUP #229", "ABS 0 0", "WHEEL 1 0"}
 	for time.Now().Before(end) {
 		b.mu.Lock()
 		n := len(b.log)
@@ -249,6 +256,37 @@ func syntheticWindow(t *testing.T) (*app, *bridge) {
 	return a, b
 }
 
+func TestTouchpadLease(t *testing.T) {
+	a, _ := syntheticWindow(t)
+	starts, restores := 0, 0
+	a.allowTouchpad = func() (func() error, error) {
+		starts++
+		return func() error { restores++; return nil }, nil
+	}
+	tt := ui.NewTester(a.view, 880, 520)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+	}
+	click("启用键鼠")
+	if starts != 0 {
+		t.Fatal("unexpected override")
+	}
+	click("触控板并用")
+	click("触控板并用")
+	if starts != 1 || restores != 1 || a.input.lease == 0 {
+		t.Fatal("manual toggle", starts, restores)
+	}
+	click("触控板并用")
+	tt.Key(0, ui.KeyF10)
+	a.input.release()
+	if starts != 2 || restores != 2 || a.input.lease != 0 {
+		t.Fatal("F10", starts, restores)
+	}
+}
+
 func TestControlWindow(t *testing.T) {
 	a, b := syntheticWindow(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -328,11 +366,13 @@ func TestShortcutLock(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	restores := 0
+	i.restoreTouchpad = func() { restores++ }
 	l.state = wayland.Inactive
 	i.handle(ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeKeyA}, kvm.Viewport{})
 	i.release()
 	s.Close()
-	if i.lease != 0 || l.restores != 1 || !slices.Equal(b.log, []string{"KEYDOWN #227", "KEYUP #227", "RELEASE"}) {
+	if i.lease != 0 || restores != 1 || l.restores != 1 || !slices.Equal(b.log, []string{"KEYDOWN #227", "KEYUP #227", "RELEASE"}) {
 		t.Fatal(l, b.log)
 	}
 }

@@ -108,6 +108,12 @@ func (a *app) view(c *ui.Context) {
 						a.input.check(a.input.session.Chord(a.input.lease, k.cmd))
 					}
 				}
+				if a.allowTouchpad != nil {
+					if ui.Button(c, "触控板并用").Selected(a.input.restoreTouchpad != nil).KeepFocus().
+						Tooltip("临时关闭 KDE 全局打字防误触，释放控制时恢复").Clicked() {
+						a.toggleTouchpad()
+					}
+				}
 				ui.Spacer(c)
 				switch a.input.lockState() {
 				case wayland.Active:

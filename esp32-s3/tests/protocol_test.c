@@ -98,5 +98,14 @@ int main(void)
     cmd("ABS 100 200","OK");
     cmd("WHEEL 0 8","OK");
     assert(logbuf[count-1].dev==POINTER && logbuf[count-1].v==0 && logbuf[count-1].h==8);
-    puts("PASS protocol, coordinates, drag, chords, timeout, USB recovery");
+    cmd("KEYDOWN A","OK");
+    cmd("DOWN LEFT","OK");
+    cmd("ABS 300 400","OK");
+    assert(logbuf[count-1].dev==POINTER && b.state.buttons==1 && b.state.keys[0]==4);
+    cmd("UP LEFT","OK");
+    cmd("WHEEL -1","OK");
+    assert(logbuf[count-1].dev==POINTER && !b.state.buttons && b.state.keys[0]==4);
+    cmd("KEYUP A","OK");
+    assert(logbuf[count-1].dev==KEYBOARD && !b.state.keys[0]);
+    puts("PASS protocol, coordinates, drag, chords, timeout, USB recovery, mixed input");
 }
