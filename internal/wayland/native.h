@@ -11,5 +11,5 @@ void hub_close(HubWindow *);
 typedef struct HubVideo HubVideo;
 HubVideo *video_open(HubWindow *, int width, int height);
 int video_draw(HubVideo *, const uint8_t *pixels, const float *matrix,
-               int full, int x, int y, int width, int height);
+               int full, int sharpen, int x, int y, int width, int height);
 void video_close(HubVideo *);

@@ -176,6 +176,29 @@ func TestWindow(t *testing.T) {
 	}
 }
 
+func TestPreviewSharpen(t *testing.T) {
+	var p preview
+	data := []byte{80, 128, 80, 128, 160, 128, 160, 128}
+	data = append(data, data...)
+	f := capture.NewFrame(capture.Format{Width: 4, Height: 2, Stride: 8, Pixel: "YUYV", Matrix: "601", Full: true}, data, nil)
+	if err := p.update(f, "packed"); err != nil {
+		t.Fatal(err)
+	}
+	defer p.clear()
+	frame := func(sharpen bool) []byte {
+		p.sharpen = sharpen
+		return ui.NewTester(func(c *ui.Context) { ui.Box(c).Fill().Draw(p.draw) }, 4, 2).Image().Pix
+	}
+	before := frame(false)
+	after := frame(true)
+	if after[4] >= before[4] || after[8] <= before[8] || after[0] != before[0] || after[12] != before[12] {
+		t.Fatal("expected only the edge to gain contrast", before, after)
+	}
+	if !slices.Equal(before, frame(false)) || data[2] != 80 || data[4] != 160 {
+		t.Fatal("sharpening changed the source or the normal preview")
+	}
+}
+
 func TestShaderGL(t *testing.T) {
 	if os.Getenv("KVM_TEST_GL") == "" {
 		t.Skip("requires EGL")

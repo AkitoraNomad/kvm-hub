@@ -34,7 +34,7 @@ struct HubVideo {
     EGLSurface target;
     int width, height;
     int dx, dy, dw, dh;
-    GLint matrix, levels;
+    GLint matrix, levels, sharpen;
     GLuint program;
 };
 
@@ -79,12 +79,24 @@ static int init_gl(HubVideo *v) {
     // gl_FragCoord is bottom-up. Sample the centre of each packed pair.
     const char *fragment =
         "precision highp float; uniform sampler2D tex; uniform vec2 size;"
-        "uniform vec4 m; uniform vec3 levels;"
+        "uniform vec4 m; uniform vec3 levels; uniform bool sharpen;"
+        "float luma(vec2 pixel){"
+        " vec2 p=clamp(pixel,vec2(0.),size-1.);"
+        " vec2 uv=vec2(2.*floor(p.x*.5)+1.,size.y-p.y-.5)/size;"
+        " vec4 pair=texture2D(tex,uv);"
+        " return mix(pair.r,pair.b,mod(p.x,2.));"
+        "}"
         "void main(){"
         " vec2 p=floor(gl_FragCoord.xy);"
         " vec2 uv=vec2(2.*floor(p.x*.5)+1.,size.y-p.y-.5)/size;"
         " vec4 pair=texture2D(tex,uv)*255.;"
         " float y=(mix(pair.r,pair.b,mod(p.x,2.))-levels.x)/levels.y;"
+        " if(sharpen){"
+        "  vec2 dx=vec2(1.,0.),dy=vec2(0.,1.);"
+        "  float sum=luma(p+dx)+luma(p-dx)+luma(p+dy)+luma(p-dy);"
+        "  float avg=(sum*63.75-levels.x)/levels.y;"
+        "  y+=clamp((y-avg)*.65,-.10,.10);"
+        " }"
         " vec2 c=(pair.ga-128.)/levels.z;"
         " gl_FragColor=vec4(y+vec3(m.x*c.y,dot(m.yz,c),m.w*c.x),1.);"
         "}";
@@ -103,6 +115,7 @@ static int init_gl(HubVideo *v) {
     if (!ok) return 0;
     glUseProgram(v->program);
     glUniform2f(glGetUniformLocation(v->program, "size"), v->width, v->height);
+    v->sharpen = glGetUniformLocation(v->program, "sharpen");
     v->matrix = glGetUniformLocation(v->program, "m");
     v->levels = glGetUniformLocation(v->program, "levels");
     static const GLfloat vertices[] = {-1,-1, 3,-1, -1,3};
@@ -121,9 +134,10 @@ static int init_gl(HubVideo *v) {
     return glGetError() == GL_NO_ERROR;
 }
 
-static void render(HubVideo *v, const uint8_t *pixels, const float *matrix, int full) {
+static void render(HubVideo *v, const uint8_t *pixels, const float *matrix, int full, int sharpen) {
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, v->width/2, v->height,
                     GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glUniform1i(v->sharpen, sharpen);
     glUniform4fv(v->matrix, 1, matrix);
     glUniform3f(v->levels, full ? 0 : 16, full ? 255 : 219, full ? 255 : 224);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -196,7 +210,7 @@ static void find_area(GtkWidget *widget, gpointer data) {
 }
 
 int video_draw(HubVideo *v, const uint8_t *pixels, const float *matrix,
-               int full, int x, int y, int width, int height) {
+               int full, int sharpen, int x, int y, int width, int height) {
     GtkWidget *widget = v->window->widget;
     if (!widget || !gtk_widget_get_mapped(widget)) return 0;
     if (v->dx != x || v->dy != y || v->dw != width || v->dh != height) {
@@ -215,7 +229,7 @@ int video_draw(HubVideo *v, const uint8_t *pixels, const float *matrix,
         eglBindAPI(old.api);
         return 0;
     }
-    render(v, pixels, matrix, full);
+    render(v, pixels, matrix, full, sharpen);
     int ok = glGetError() == GL_NO_ERROR && eglSwapBuffers(v->display, v->target);
     restore_binding(v, old);
     return ok;

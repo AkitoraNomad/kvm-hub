@@ -37,7 +37,7 @@ func defaultVideo(devices []capture.Device) string {
 // Base sets defaults without enumerating hardware. Relay and offline clients
 // must parse their flags before deciding whether device discovery is needed.
 func Base() Settings {
-	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Width: 1920, Height: 1080, FPS: 60, Format: "YUYV", Matrix: "auto", Range: "auto"}, Render: "packed", Fit: "fit"}
+	return Settings{WindowWidth: 1280, WindowHeight: 824, Video: capture.Config{Width: 1920, Height: 1080, FPS: 30, Format: "YUYV", Matrix: "auto", Range: "auto"}, Render: "packed", Fit: "fit"}
 }
 
 func Defaults(devices []capture.Device, port string) Settings {

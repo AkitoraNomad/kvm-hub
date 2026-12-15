@@ -28,6 +28,10 @@ func TestDefaultVideo(t *testing.T) {
 func TestSettings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cfg := Defaults(nil, "off")
+	if cfg.Video.FPS != 30 || cfg.PreviewFPS != 0 {
+		t.Fatal("expected clarity-first capture without a separate preview limit", cfg)
+	}
+	cfg.Video.FPS = 60 // an explicit smooth-preview preference must survive a reload
 	cfg.Area = "10,20,800,600"
 	if r, err := cfg.Active(); err != nil || r != image.Rect(10, 20, 810, 620) {
 		t.Fatal(r, err)

@@ -77,6 +77,25 @@ func (a *app) view(c *ui.Context) {
 					a.edit()
 				}
 			}
+			if online {
+				p := &a.preview
+				if ui.Button(c, "1:1").Selected(p.viewport.Mode == "1:1").KeepFocus().Tooltip("原像素预览，窗口较小时会裁切。再次点击恢复缩放").Clicked() {
+					if p.viewport.Mode == "1:1" {
+						p.viewport.Mode = a.cfg.Fit
+						if p.viewport.Mode == "1:1" {
+							p.viewport.Mode = "fit"
+						}
+					} else {
+						p.viewport.Mode = "1:1"
+					}
+				}
+				if p.mode == "packed" && ui.Button(c, "锐化").Selected(p.sharpen).KeepFocus().Tooltip("仅增强预览文字边缘，不影响截图和 OCR").Clicked() {
+					p.sharpen = !p.sharpen
+					if p.layer != nil {
+						p.present()
+					}
+				}
+			}
 			if ui.Button(c, "校准").Selected(a.preview.grid).Disabled(!online).KeepFocus().Clicked() {
 				a.preview.grid = !a.preview.grid
 			}
@@ -220,7 +239,8 @@ func (a *app) settings(c *ui.Context) {
 		if !slices.Contains(rates, a.rate) {
 			a.rate = rates[0]
 		}
-		ui.Select(c, &a.rate, rates).Width(78)
+		label(c, "采集 fps")
+		ui.Select(c, &a.rate, rates).Width(78).Tooltip("本机 MS2131 在 1080p30 下文字更清晰，50/60 fps 动作更流畅")
 	})
 	bar(c).Wrap().Children(func() {
 		label(c, "键鼠连接")

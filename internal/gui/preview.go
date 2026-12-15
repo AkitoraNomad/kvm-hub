@@ -18,11 +18,22 @@ import (
 const packedShader = `package main
 var M vec4
 var Levels vec3
+var Sharpen float
+func luma(pixel vec2, size vec2) float {
+ p := clamp(pixel, vec2(0.0), size-vec2(1.0))
+ pair := image0At(vec2(floor(p.x*0.5),p.y)+vec2(0.5))
+ return mix(pair.r,pair.b,mod(p.x,2.0))
+}
 func Fragment(dst vec4, pos vec2) vec4 {
  size := image0Size()*vec2(2.0,1.0)
  pixel := floor(pos*size/rectSize())
  pair := image0At(vec2(floor(pixel.x*0.5),pixel.y)+vec2(0.5,0.5))
  y := (mix(pair.r,pair.b,mod(pixel.x,2.0))*255.0-Levels.x)/Levels.y
+ if Sharpen > 0.0 {
+  sum := luma(pixel+vec2(1.0,0.0),size)+luma(pixel-vec2(1.0,0.0),size)+luma(pixel+vec2(0.0,1.0),size)+luma(pixel-vec2(0.0,1.0),size)
+  avg := (sum*63.75-Levels.x)/Levels.y
+  y = y + clamp((y-avg)*0.65,-0.10,0.10)
+ }
  u := (pair.g*255.0-128.0)/Levels.z
  v := (pair.a*255.0-128.0)/Levels.z
  rgb := vec3(y+M.x*v,y+M.y*u+M.z*v,y+M.w*u)
@@ -30,7 +41,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }`
 
 type preview struct {
-	grid                bool
+	grid, sharpen       bool
 	native              *wayland.Window
 	layer               *wayland.Layer
 	layerRect           image.Rectangle
@@ -89,7 +100,7 @@ func (p *preview) update(f *capture.Frame, mode string) error {
 				levels = [3]float32{0, 255, 255}
 			}
 			p.packed.Stride, p.packed.Rect = f.Stride, image.Rect(0, 0, w/2, h)
-			p.options = shader.Options{Images: [4]*ui.Bitmap{p.bitmap}, Uniforms: map[string]any{"Levels": levels, "M": f.Coefficients()}}
+			p.options = shader.Options{Images: [4]*ui.Bitmap{p.bitmap}, Uniforms: map[string]any{"Levels": levels, "M": f.Coefficients(), "Sharpen": float32(0)}}
 		}
 		if f.Stride == w*2 {
 			// Reuse the image header. MyGo keeps the pixel slice until the
@@ -162,7 +173,7 @@ func (p *preview) detach() {
 
 func (p *preview) present() bool {
 	r := p.layerRect
-	if p.held != nil && p.layer.Present(p.held.Data, p.format.Coefficients(), p.format.Full, r.Min.X, r.Min.Y, r.Dx(), r.Dy()) {
+	if p.held != nil && p.layer.Present(p.held.Data, p.format.Coefficients(), p.format.Full, p.sharpen, r.Min.X, r.Min.Y, r.Dx(), r.Dy()) {
 		return true
 	}
 	p.detach()
@@ -207,6 +218,11 @@ func (p *preview) draw(pt *ui.Painter, r ui.Rect) {
 		return
 	}
 	if p.mode == "packed" {
+		if p.sharpen {
+			p.options.Uniforms["Sharpen"] = float32(1)
+		} else {
+			p.options.Uniforms["Sharpen"] = float32(0)
+		}
 		p.fx.Draw(pt, rect, p.options)
 	} else {
 		pt.Image(p.bitmap, rect, ui.Contain)

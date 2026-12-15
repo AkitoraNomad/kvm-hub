@@ -12,6 +12,6 @@ func (*Window) Restore()           {}
 
 type Layer struct{}
 
-func (*Window) NewLayer(width, height int) *Layer                        { return nil }
-func (*Layer) Present([]byte, [4]float32, bool, int, int, int, int) bool { return false }
-func (*Layer) Close()                                                    {}
+func (*Window) NewLayer(width, height int) *Layer                              { return nil }
+func (*Layer) Present([]byte, [4]float32, bool, bool, int, int, int, int) bool { return false }
+func (*Layer) Close()                                                          {}

@@ -53,7 +53,7 @@ func main() {
 						layer = backend.NewLayer(320, 180)
 					}
 					w, h := win.Size()
-					if layer == nil || !layer.Present(frame, [4]float32{1.402, -.344136, -.714136, 1.772}, false, 10, 40, w-20, h-50) {
+					if layer == nil || !layer.Present(frame, [4]float32{1.402, -.344136, -.714136, 1.772}, false, n%2 == 0, 10, 40, w-20, h-50) {
 						mygo.App.Quit()
 						return
 					}

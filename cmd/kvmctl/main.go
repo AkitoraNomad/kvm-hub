@@ -69,6 +69,7 @@ func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	cfg.Flags(fs)
 	path := fs.String("o", "snapshot.png", "new PNG or JPEG file")
+	detail := fs.Bool("detail", false, "probe horizontal luma detail on one YUYV frame")
 	duration := fs.Duration("duration", 10*time.Second, "probe duration")
 	count := fs.Int("count", 1, "number of PING samples")
 	if e := fs.Parse(args[1:]); e != nil {
@@ -82,6 +83,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if *duration <= 0 {
 		return errors.New("duration must be positive")
+	}
+	if *detail && (args[0] != "probe" || cfg.Video.Format != "YUYV") {
+		return errors.New("-detail requires probe with YUYV")
 	}
 	var videoErr error
 	switch args[0] {
@@ -119,7 +123,14 @@ func run(ctx context.Context, args []string) error {
 				return e
 			}
 			stats.Observe(f)
+			if *detail && stats.Frames == 8 {
+				even, odd := horizontalDetail(f)
+				fmt.Printf("luma_neighbor_mae_even=%.3f luma_neighbor_mae_odd=%.3f\n", even, odd)
+			}
 			f.Release()
+		}
+		if *detail && stats.Frames < 8 {
+			return errors.New("need at least 8 frames for -detail, increase -duration")
 		}
 		fps, driver := stats.Rates()
 		fmt.Printf("frames=%d invalid=%d gaps=%d repeated=%d backwards=%d fps=%.3f driver_fps=%.3f cpu=%.2f%%\n", stats.Frames, c.Invalid, stats.Gaps, stats.Repeated, stats.Backwards, fps, driver, (cpuTime()-cpu)*100/time.Since(start).Seconds())
@@ -230,6 +241,27 @@ func run(ctx context.Context, args []string) error {
 		fmt.Printf("PING n=%d p50=%v p95=%v\n", *count, times[(*count-1)/2], times[(*count*95-1)/100])
 	}
 	return nil
+}
+
+// horizontalDetail measures the mean absolute difference between each
+// interior Y sample and its two horizontal neighbors' average. A large
+// parity imbalance can indicate resampling. Content also affects the result.
+func horizontalDetail(f *capture.Frame) (even, odd float64) {
+	if f.Width < 4 || f.Height == 0 {
+		return 0, 0
+	}
+	var sum [2]int64
+	for y := 0; y < f.Height; y++ {
+		row := f.Data[y*f.Stride:][:2*f.Width]
+		for x := 1; x < f.Width-1; x++ {
+			i := 2 * x
+			d := 2*int(row[i]) - int(row[i-2]) - int(row[i+2])
+			sum[x%2] += int64(max(d, -d))
+		}
+	}
+	// YUYV has an even width, so both parities have equal sample counts.
+	n := float64((f.Width - 2) * f.Height)
+	return float64(sum[0]) / n, float64(sum[1]) / n
 }
 
 func cpuTime() float64 {

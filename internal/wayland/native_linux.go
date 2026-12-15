@@ -43,15 +43,18 @@ func (w *Window) NewLayer(width, height int) *Layer {
 	return &Layer{v, width * height * 2}
 }
 
-func (l *Layer) Present(data []byte, matrix [4]float32, full bool, x, y, width, height int) bool {
+func (l *Layer) Present(data []byte, matrix [4]float32, full, sharpen bool, x, y, width, height int) bool {
 	if l == nil || l.ptr == nil || len(data) < l.bytes || width <= 0 || height <= 0 {
 		return false
 	}
-	var rangeFlag C.int
+	var rangeFlag, sharpFlag C.int
+	if sharpen {
+		sharpFlag = 1
+	}
 	if full {
 		rangeFlag = 1
 	}
-	return C.video_draw(l.ptr, (*C.uint8_t)(&data[0]), (*C.float)(&matrix[0]), rangeFlag, C.int(x), C.int(y), C.int(width), C.int(height)) != 0
+	return C.video_draw(l.ptr, (*C.uint8_t)(&data[0]), (*C.float)(&matrix[0]), rangeFlag, sharpFlag, C.int(x), C.int(y), C.int(width), C.int(height)) != 0
 }
 
 func (l *Layer) Close() {
