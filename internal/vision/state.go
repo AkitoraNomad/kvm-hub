@@ -171,6 +171,7 @@ type Match struct {
 }
 
 type TextCondition struct {
+	Mode         string
 	ROI          []int
 	Query        string
 	IgnoreSpaces bool
@@ -193,7 +194,7 @@ func (v *Engine) WaitFor(parent context.Context, c TextCondition) (Match, error)
 	if q == "" || len(c.Query) > 512 || timeout <= 0 || timeout > 60*time.Second {
 		return Match{}, errors.New("expected query of 1..512 bytes and timeout of 1..60000 ms")
 	}
-	return v.WaitElement(parent, ElementCondition{ROI: c.ROI, Timeout: timeout, Rank: func(line string) int {
+	return v.WaitElement(parent, ElementCondition{ROI: c.ROI, Mode: c.Mode, Timeout: timeout, Rank: func(line string) int {
 		if strings.Contains(c.normalize(line), q) {
 			return 0
 		}

@@ -17,6 +17,7 @@ type changesRequest struct {
 	Since string `json:"since" jsonschema:"Revision of a previous observation of the same region and mode"`
 }
 type waitForRequest struct {
+	Mode         string `json:"mode,omitempty" jsonschema:"Use block for a terminal or a single-column editor. Omit for mixed UI."`
 	IgnoreSpaces bool   `json:"ignore_spaces,omitempty" jsonschema:"Ignore whitespace in both strings. Check raw text before acting."`
 	Query        string `json:"query" jsonschema:"Case-insensitive substring within one OCR element"`
 	ROI          []int  `json:"roi,omitempty"`
@@ -78,7 +79,7 @@ func (g *Gateway) addScreen() {
 		if a.Timeout < 1 || a.Timeout > 60000 {
 			return matchResult{}, errors.New("timeout out of range")
 		}
-		m, e := g.engine.WaitFor(ctx, vision.TextCondition{ROI: a.ROI, Query: a.Query, IgnoreSpaces: a.IgnoreSpaces, Timeout: time.Duration(a.Timeout) * time.Millisecond})
+		m, e := g.engine.WaitFor(ctx, vision.TextCondition{ROI: a.ROI, Mode: a.Mode, Query: a.Query, IgnoreSpaces: a.IgnoreSpaces, Timeout: time.Duration(a.Timeout) * time.Millisecond})
 		if e != nil {
 			return matchResult{}, e
 		}

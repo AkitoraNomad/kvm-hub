@@ -130,6 +130,13 @@ func TestWaitFor(t *testing.T) {
 	if e != nil || m.Element.Text != "Hello World" {
 		t.Fatal(m, e)
 	}
+	m, e = v.WaitFor(t.Context(), TextCondition{Query: "Hello World", Mode: "block", Timeout: time.Second})
+	if e != nil || m.TimedOut || v.current().obs.Mode != "block" {
+		t.Fatal(m, e)
+	}
+	if _, e = v.WaitFor(t.Context(), TextCondition{Query: "Hello", Mode: "diff", Timeout: time.Second}); e == nil {
+		t.Fatal("diff cannot satisfy a text wait")
+	}
 	m, e = v.WaitFor(t.Context(), TextCondition{Query: "hel lo world", Timeout: 10 * time.Millisecond})
 	if e != nil || !m.TimedOut {
 		t.Fatal(m, e)

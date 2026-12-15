@@ -33,6 +33,28 @@ KVM_OCR_DEVICE=NPU python3 scripts/mcp_smoke.py -image fixture.png -ocr-worker .
 
 [下载脚本](scripts/fetch_ocr_models.py)固定 [RapidOCR 模型目录](https://www.modelscope.cn/models/RapidAI/RapidOCR/files) v3.10.0 的移动端 ONNX 检测、识别和字典，以及可选的 [Tesseract 英文数据](https://github.com/tesseract-ocr/tessdata_fast)。下载后以 SHA-256 校验。模型不入 Git。工作进程从本地读取模型，关闭 OpenVINO 遥测，不做在线推理。
 
+<a id="pwsh"></a>
+
+## PowerShell 小字与分行
+
+优先使用 [1080p30 采集](DESKTOP_PERFORMANCE.md#detail)，在终端字体较小时适当放大字号。选取文字正文，避开标题、任务栏和滚动条。PP-OCR 的 `block` 先做行投影。遇到粘行时，检查重复的行距和行间低亮度差位置。有可靠等宽列间距时，按字符格切分长行。仅当识别出的非空白 ASCII 字符数和有笔画的格数相符时按格子恢复空格。仍可能丢失缩进、混淆相近字符或切断选区边缘的文字。
+
+2026-12-15 黑底白字全屏 PowerShell，亮度选区 `[4,44,1860,968]`，使用旧版 PP-OCR 固定识别算法，仅切换采集帧率。60 fps 的偶数列、奇数列平均亮度偏差为 3.542 和 0.460，30 fps 时为 5.543 和 5.577。按返回字符数加权的模型置信度从 84.1% 升到 90.3%。在 30 fps 同一帧用新版分行，返回框由 79 个变为 48 个。该实机样本没有人工标注，框数和置信度均不代表字符正确率。
+
+离线回归使用 3 种等宽字体、3 档字号、9 张各 11 行的黑底白字合成图。安装 Hack、Liberation Mono、Noto Sans Mono 及前述依赖后运行。`--interpolate` 仅模拟奇数列亮度取相邻均值的情况，不能当作采集卡实测。
+
+```bash
+python3 scripts/bench_pwsh.py --max-cer 0.08
+python3 scripts/bench_pwsh.py --interpolate
+```
+
+| CPU 上的 PP-OCRv5 | 原文编辑距离，含空格与换行 | NFKC 归一化并去空白后 |
+| --- | ---: | ---: |
+| 原分行 | 662 / 5076（13.04%） | 352 / 4356（8.08%） |
+| 新分行 | 351 / 5076（6.91%） | 62 / 4356（1.42%） |
+
+新版在 9 组中均识别出独立的数字结束标记。改善集中在原先严重粘行的样例，个别字体的空格错误有所增加。实机字号、字符渲染、文字颜色和缩放都会影响结果。
+
 ## 结构和替换后端
 
 [设备后端](internal/backend/backend.go)的 `Frames` 提供图像，识别器仅负责将像素转换成元素。替换采集来源无需改动模型协议，替换模型也无需触碰 V4L2 或 HID。
