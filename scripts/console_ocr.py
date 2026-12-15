@@ -1,4 +1,4 @@
-"""OCR for the 8 by 16 raster font used by classic Windows consoles."""
+"""Model-independent raster and fixed-pitch console text readers."""
 from itertools import product
 
 import cv2
@@ -240,3 +240,116 @@ def read_raster(gray, read_line):
             text = " "*max(0, start-origin) + text
             results.append(dict(text=text, bounds=[left, lo, right, hi], confidence=score))
     return results or None
+
+
+def read_console(gray, read_line, boxes):
+    """Specialize dense blocks only. None delegates to the generic pipeline."""
+    result = read_raster(gray, read_line)
+    if result is not None:
+        return result
+    rects = boxes(gray)
+    if rects and max(b-y for _, y, _, b in rects) < 22:
+        return None
+    recovered = console_grid(gray)
+    if not recovered or len(recovered[0]) <= len(rects):
+        return None
+    lines, grid = recovered
+    result = []
+    for rect in lines[:257]:
+        x, y, right, bottom = rect
+        row = gray[y:bottom, x:right]
+        text, confidence = console_line(row, x, grid, read_line) if grid else read_line(row)
+        if text and confidence >= .35:
+            result.append(dict(text=text, bounds=rect, confidence=confidence))
+    return result or None
+
+
+def console_line(row, x, grid, read_line):
+    """Cut at a cell boundary. Restore gaps only when the ASCII count agrees."""
+    pitch, phase = grid
+    left = (x-phase) % pitch
+    right = (-(row.shape[1]+left)) % pitch
+    bg = int(np.median(row))
+    ink = cv2.absdiff(row, bg)
+    cells = np.pad(ink, ((0, 0), (left, right))).reshape(len(row), -1, pitch)
+    strong = cells > max(16, ink.max()*.23)
+    busy = strong.sum(axis=(0, 2)) >= max(2, pitch//2)
+    ids = np.flatnonzero(busy)
+    if len(ids) < 2:
+        return read_line(row)
+    start, end = int(ids[0]), int(ids[-1]+1)
+    chunks = []
+    while start < end:
+        stop = end
+        if end-start > 46:
+            gaps = np.flatnonzero(~busy[start+23:start+44])
+            stop = start+23+int(gaps[-1]) if len(gaps) else start+38
+        lo = max(0, start*pitch-left)
+        hi = min(row.shape[1], stop*pitch-left)
+        part = cv2.copyMakeBorder(row[:, lo:hi], 0, 0, 2, 2, cv2.BORDER_CONSTANT, value=bg)
+        text, confidence = read_line(part)
+        compact = "".join(text.split())
+        if compact.isascii() and len(compact) == busy[start:stop].sum():
+            it = iter(compact)
+            text = "".join(next(it) if cell else " " for cell in busy[start:stop])
+        start = stop
+        while start < end and not busy[start]:
+            start += 1
+        # A blank run up to the far edge of a console is not useful
+        # padding in compact MCP output. Don't count inserted gaps as
+        # recognized evidence when weighting confidence.
+        chunks.append((text + " "*min(8, start-stop), confidence, len(compact)))
+    size = sum(n for _, _, n in chunks)
+    return ("".join(t for t, _, _ in chunks).strip(),
+            sum(n*c for _, c, n in chunks) / max(1, size))
+
+
+def rhythm(profile, low, high, floor):
+    """Estimate an integer pitch and a quiet seam between rows or columns."""
+    best, result = floor, None
+    for pitch in range(low, high+1):
+        data = profile[:len(profile)//pitch*pitch].reshape(-1, pitch)
+        if len(data) < 5:
+            break
+        avg = data.mean(0)
+        mean = avg.mean()
+        if not mean:
+            continue
+        score = avg.std()/mean
+        # Prefer the fundamental period over multiples with similar scores.
+        if score > best and avg.min() < mean*.65:
+            best = score*1.12
+            result = pitch, int(avg.argmin())
+    return result
+
+
+def console_grid(gray):
+    """Recover regular terminal rows when descenders or noise bridge the gaps."""
+    h, w = gray.shape
+    if h < 60 or w < 100:
+        return None
+    ink = cv2.absdiff(gray, int(np.median(gray)))
+    if np.count_nonzero(ink <= 10) < ink.size*.6:
+        return None
+    # Do not let compression noise or one vertical divider set the pitch.
+    ink = cv2.subtract(ink, 12)
+    rows = rhythm(ink.sum(axis=1), 10, 32, .48)
+    if not rows:
+        return None
+    step, phase = rows
+    axis = ink.sum(axis=0)
+    grid = rhythm(axis, max(4, round(step*.34)), round(step*.68), .18)
+    rects = []
+    for top in range(phase-step, h, step):
+        lo, hi = max(0, top), min(h, top+step)
+        if hi-lo < step*.55:
+            continue
+        band = ink[lo:hi]
+        cols = np.flatnonzero(band.max(axis=0) > max(12, band.max()*.20))
+        if not len(cols) or np.count_nonzero(band > 12) < 5:
+            continue
+        pad = max(2, step//5)
+        rects.append([max(0, int(cols[0])-pad), lo, min(w, int(cols[-1])+1+pad), hi])
+    if len(rects) < 5:
+        return None
+    return rects, grid

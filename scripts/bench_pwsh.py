@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from bench_region import MONO, distance, normalize
-from ppocr_worker import DEVICE, OCR
+from ppocr_worker import DEVICE, create_engine
 
 LABELS = [
     r'PS C:\Users\demo> git --no-pager -c color.ui=never status --short',
@@ -44,7 +44,7 @@ def main():
     parser.add_argument("--max-cer", type=float, help="fail above this whitespace-inclusive CER")
     parser.add_argument("--interpolate", action="store_true", help="simulate loss of odd-column detail")
     args = parser.parse_args()
-    engine = OCR(DEVICE)
+    engine = create_engine(DEVICE)
     ref = "\n".join(LABELS)
     errors = compact = hits = total = 0
     for font in ('/usr/share/fonts/TTF/Hack-Regular.ttf',
