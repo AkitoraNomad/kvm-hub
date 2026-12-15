@@ -10,6 +10,13 @@ import cv2
 import numpy as np
 import openvino as ov
 
+# The isolated Go launcher embeds this helper in the same namespace.
+if "read_raster" not in globals():
+    if __package__:
+        from .console_ocr import read_raster
+    else:
+        from console_ocr import read_raster
+
 MODELS = Path(os.getenv("KVM_OCR_MODELS") or Path(__file__).resolve().parents[1] / ".cache/ocr")
 DEVICE = os.getenv("KVM_OCR_DEVICE", "CPU")
 DH, DW = 544, 960
@@ -115,6 +122,10 @@ class OCR:
                 sum(len(t)*c for t, c, _ in chunks) / max(1, total))
 
     def recognize(self, gray, mode="sparse"):
+        if mode == "block":
+            console = read_raster(gray, self.read_line)
+            if console is not None:
+                return console
         rects = block_boxes(gray) if mode == "block" else []
         grid = None
         # Only reconsider failed segmentation or unusually tall boxes.
