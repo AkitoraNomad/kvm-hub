@@ -204,10 +204,10 @@ int main(int argc, char **argv) {
     mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", ver_stride);
     mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
 
-    mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_CBR);
+    mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_VBR);
     mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
-    mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 17 / 16);
-    mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps * 15 / 16);
+    mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps);
+    mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps / 20 > 100000 ? bps / 20 : 100000);
     mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
     mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
     mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denorm", 1);
@@ -216,16 +216,26 @@ int main(int argc, char **argv) {
     mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denorm", 1);
     mpp_enc_cfg_set_s32(cfg, "rc:gop", gop);
     mpp_enc_cfg_set_s32(cfg, "rc:max_reenc_times", 0);
+    /* Prevent oversized IDR micro-bursts over Wi-Fi while keeping text sharp */
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_init", 26);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_min", 22);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_max", 42);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_min_i", 26);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_max_i", 40);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_delta_ip", 2);
+    mpp_enc_cfg_set_s32(cfg, "rc:max_i_prop", 20);
+    mpp_enc_cfg_set_s32(cfg, "rc:min_i_prop", 8);
 
     mpp_enc_cfg_set_s32(cfg, "codec:type", coding);
     if (is_h265) {
         mpp_enc_cfg_set_s32(cfg, "h265:profile", 1);
         mpp_enc_cfg_set_s32(cfg, "h265:qp_init", 26);
     } else {
-        /* Constrained Baseline / Main (66 = Baseline for universal WebRTC decode) */
-        mpp_enc_cfg_set_s32(cfg, "h264:profile", 66);
+        /* Main Profile + CABAC: ~20% lower bitrate than Baseline CAVLC, universal in browsers */
+        mpp_enc_cfg_set_s32(cfg, "h264:profile", 77);
         mpp_enc_cfg_set_s32(cfg, "h264:level", 41);
-        mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 0);
+        mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
+        mpp_enc_cfg_set_s32(cfg, "h264:cabac_idc", 0);
         mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
     }
 
@@ -235,6 +245,8 @@ int main(int argc, char **argv) {
     }
     MppEncHeaderMode hmode = MPP_ENC_HEADER_MODE_EACH_IDR;
     mpi->control(ctx, MPP_ENC_SET_HEADER_MODE, &hmode);
+    MppEncSeiMode sei_mode = MPP_ENC_SEI_MODE_DISABLE;
+    mpi->control(ctx, MPP_ENC_SET_SEI_CFG, &sei_mode);
 
     MppBufferGroup grp = NULL;
     mpp_buffer_group_get_internal(&grp, MPP_BUFFER_TYPE_DRM | MPP_BUFFER_FLAGS_CACHABLE);

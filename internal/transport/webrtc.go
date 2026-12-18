@@ -10,11 +10,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
 	"kvm-hub/internal/backend"
+	"kvm-hub/internal/capture"
 	"kvm-hub/internal/encoder"
 	"kvm-hub/internal/kvm"
 )
@@ -250,17 +252,22 @@ func (p *peerSession) onInputError(lease kvm.Lease, err error) {
 	}
 }
 
-func codecCapability(c encoder.Codec) webrtc.RTPCodecCapability {
+func codecCapability(c encoder.Codec, sdp string) webrtc.RTPCodecCapability {
 	if c == encoder.CodecH265 {
 		return webrtc.RTPCodecCapability{
 			MimeType:  webrtc.MimeTypeH265,
 			ClockRate: 90000,
 		}
 	}
+	// Prefer Main Profile (4d001f, CABAC) when client advertises it; fallback to Constrained Baseline (42e01f).
+	fmtp := "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+	if strings.Contains(strings.ToLower(sdp), "profile-level-id=4d00") {
+		fmtp = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"
+	}
 	return webrtc.RTPCodecCapability{
 		MimeType:    webrtc.MimeTypeH264,
 		ClockRate:   90000,
-		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		SDPFmtpLine: fmtp,
 	}
 }
 
@@ -366,7 +373,7 @@ func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request, role 
 		return
 	}
 	if role.CanControl() && (req.Bitrate > 0 || req.FPS > 0) {
-		if _, err := s.applyStreamParams(codecMode, req.Bitrate, req.FPS); err != nil {
+		if _, err := s.applyStreamParams(codecMode, req.Bitrate, req.FPS, nil); err != nil {
 			writeJSONError(w, http.StatusBadRequest, backend.ErrInvalidInput, err.Error(), true)
 			return
 		}
@@ -384,16 +391,30 @@ func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request, role 
 		writeJSONError(w, http.StatusInternalServerError, "", err.Error(), false)
 		return
 	}
+	_ = me.RegisterHeaderExtension(
+		webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI},
+		webrtc.RTPCodecTypeVideo,
+	)
+	ir := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(me, ir); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "", err.Error(), false)
+		return
+	}
+	ir.Add(&playoutDelayFactory{})
 	se := webrtc.SettingEngine{}
 	se.SetIncludeLoopbackCandidate(true)
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithSettingEngine(se))
+	api := webrtc.NewAPI(
+		webrtc.WithMediaEngine(me),
+		webrtc.WithInterceptorRegistry(ir),
+		webrtc.WithSettingEngine(se),
+	)
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "", err.Error(), false)
 		return
 	}
 
-	track, err := webrtc.NewTrackLocalStaticSample(codecCapability(chosenCodec), "video", "kvm-node")
+	track, err := webrtc.NewTrackLocalStaticSample(codecCapability(chosenCodec, req.SDP), "video", "kvm-node")
 	if err != nil {
 		_ = pc.Close()
 		writeJSONError(w, http.StatusInternalServerError, "", err.Error(), false)
@@ -569,6 +590,63 @@ func (s *Server) removePeer(id string) {
 	}
 }
 
+// lumaGrid samples YUYV luma on an 8x8 stride (~0.2ms for 1080p) to ignore
+// 1-4 LSB HDMI capture noise while immediately catching cursor, text, or window changes.
+type lumaGrid struct {
+	w, h int
+	gen  uint64
+	buf  []byte
+}
+
+func (g *lumaGrid) changed(f *capture.Frame, threshold int) bool {
+	if f == nil || f.Pixel != "YUYV" || f.Width < 16 || f.Height < 16 {
+		return true
+	}
+	const step = 8
+	cols := (f.Width + step - 1) / step
+	rows := (f.Height + step - 1) / step
+	n := cols * rows
+	if g.w != f.Width || g.h != f.Height || g.gen != f.Generation || len(g.buf) != n {
+		g.w, g.h, g.gen = f.Width, f.Height, f.Generation
+		if cap(g.buf) < n {
+			g.buf = make([]byte, n)
+		} else {
+			g.buf = g.buf[:n]
+		}
+		idx := 0
+		for y := 0; y < f.Height; y += step {
+			row := f.Data[y*f.Stride:]
+			for x := 0; x < f.Width; x += step {
+				g.buf[idx] = row[x*2]
+				idx++
+			}
+		}
+		return true
+	}
+	diffCount := 0
+	strongDiff := false
+	idx := 0
+	for y := 0; y < f.Height; y += step {
+		row := f.Data[y*f.Stride:]
+		for x := 0; x < f.Width; x += step {
+			v := row[x*2]
+			d := int(v) - int(g.buf[idx])
+			if d < 0 {
+				d = -d
+			}
+			if d > threshold {
+				diffCount++
+				if d >= threshold*2 {
+					strongDiff = true
+				}
+				g.buf[idx] = v
+			}
+			idx++
+		}
+	}
+	return strongDiff || diffCount >= 2
+}
+
 func (s *Server) runEncoderLoop(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	var enc encoder.Encoder
@@ -580,6 +658,12 @@ func (s *Server) runEncoderLoop(ctx context.Context, done chan struct{}) {
 
 	var lastVer uint64
 	var lastGen uint64
+	var lastSentAt time.Time
+	var grid lumaGrid
+	settleLeft := 0
+	const staticKeepalive = time.Second
+	const lumaDeadband = 8
+
 	s.mu.Lock()
 	tickFPS := max(1, s.encodeCfg.FPS)
 	s.mu.Unlock()
@@ -596,6 +680,7 @@ func (s *Server) runEncoderLoop(ctx context.Context, done chan struct{}) {
 
 		s.mu.Lock()
 		targetCfg := s.encodeCfg
+		throttle := s.staticThrottle
 		s.mu.Unlock()
 		if max(1, targetCfg.FPS) != tickFPS {
 			tickFPS = max(1, targetCfg.FPS)
@@ -619,6 +704,24 @@ func (s *Server) runEncoderLoop(ctx context.Context, done chan struct{}) {
 		targetCfg.Width = frame.Width
 		targetCfg.Height = frame.Height
 		needReopen := enc == nil || enc.Config() != targetCfg
+		forceIDR := s.forceIDR.Load() || frame.Generation != lastGen || needReopen
+
+		// Static-frame deadband throttle: zero added latency on any change,
+		// 2 trailing crisp-up frames after motion stops, then 1 fps keepalive.
+		if throttle && !forceIDR {
+			if grid.changed(frame, lumaDeadband) {
+				settleLeft = 2
+			} else if settleLeft > 0 {
+				settleLeft--
+			} else if !lastSentAt.IsZero() && time.Since(lastSentAt) < staticKeepalive {
+				frame.Release()
+				continue
+			}
+		} else {
+			grid.changed(frame, lumaDeadband)
+			settleLeft = 2
+		}
+
 		if needReopen {
 			if enc != nil {
 				_ = enc.Close()
@@ -637,10 +740,12 @@ func (s *Server) runEncoderLoop(ctx context.Context, done chan struct{}) {
 				}
 				continue
 			}
-			s.forceIDR.Store(true)
+			forceIDR = true
 		}
 
-		forceIDR := s.forceIDR.Swap(false) || frame.Generation != lastGen
+		if s.forceIDR.Swap(false) || frame.Generation != lastGen {
+			forceIDR = true
+		}
 		lastGen = frame.Generation
 
 		pkt, err := enc.Encode(ctx, frame, forceIDR)
@@ -660,9 +765,17 @@ func (s *Server) runEncoderLoop(ctx context.Context, done chan struct{}) {
 		if len(pkt.Data) == 0 {
 			continue
 		}
+		now := time.Now()
+		dur := pkt.Duration
+		if !lastSentAt.IsZero() {
+			if wallDelta := now.Sub(lastSentAt); wallDelta >= 5*time.Millisecond && wallDelta <= 2*time.Second {
+				dur = wallDelta
+			}
+		}
+		lastSentAt = now
 		sample := media.Sample{
 			Data:     pkt.Data,
-			Duration: pkt.Duration,
+			Duration: dur,
 		}
 
 		activeCodec := enc.Config().Codec

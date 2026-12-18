@@ -73,6 +73,7 @@
   <span id="dot" class="dot"></span>
   <strong id="statusText">未连接</strong>
   <span id="metaBadge" class="badge">--</span>
+  <span id="decBadge" class="badge" title="浏览器解码端延迟与真实接收带宽">解码: --</span>
   <span id="hidBadge" class="badge">HID: --</span>
   <span class="spacer"></span>
   <span class="ctrl-group">
@@ -104,6 +105,7 @@
       <option value="60">60 fps</option>
     </select>
   </span>
+  <button id="btnStatic" class="active" disabled title="静止画面自动降频到 1fps 节省 95% 流量">静止省流</button>
   <button id="btnControl" disabled>启用键鼠</button>
   <button id="btnPreempt" disabled title="抢占当前控制权">抢占</button>
   <button id="btnReleaseAll" class="danger" disabled title="紧急释放全部按键与鼠标">全释放</button>
@@ -141,8 +143,8 @@
 (() => {
   const $ = id => document.getElementById(id);
   const video = $('video');
-  const dot = $('dot'), statusText = $('statusText'), metaBadge = $('metaBadge'), hidBadge = $('hidBadge');
-  const selCodec = $('selCodec'), selBitrate = $('selBitrate'), selFPS = $('selFPS');
+  const dot = $('dot'), statusText = $('statusText'), metaBadge = $('metaBadge'), decBadge = $('decBadge'), hidBadge = $('hidBadge');
+  const selCodec = $('selCodec'), selBitrate = $('selBitrate'), selFPS = $('selFPS'), btnStatic = $('btnStatic');
   const btnControl = $('btnControl'), btnPreempt = $('btnPreempt'), btnReleaseAll = $('btnReleaseAll');
   const btnScale = $('btnScale'), btnSnap = $('btnSnap'), btnFull = $('btnFull'), btnReconnect = $('btnReconnect');
   const toolbar = $('toolbar'), login = $('login'), tokenInput = $('tokenInput'), errMsg = $('errMsg'), toast = $('toast');
@@ -151,7 +153,9 @@
   let pc = null, dc = null;
   let role = '';
   let myLease = 0;
-  let hbTimer = null;
+  let staticThrottle = true;
+  let hbTimer = null, statsTimer = null;
+  let prevStats = null;
   let toastTimer = null;
   let lastPtr = null;
   let ptrScheduled = false;
@@ -249,6 +253,8 @@
     btnReleaseAll.disabled = !canCtrl;
     selBitrate.disabled = !canCtrl;
     selFPS.disabled = !canCtrl;
+    btnStatic.disabled = !canCtrl;
+    btnStatic.classList.toggle('active', staticThrottle);
     btnControl.textContent = active ? '释放控制 (F10)' : '启用键鼠';
     btnControl.classList.toggle('active', active);
     video.classList.toggle('controlled', active);
@@ -301,8 +307,10 @@
       if (body.status) {
         syncBitrateOption(body.status.bitrate);
         syncFPSOptions(body.status.supported_fps, body.status.target_fps);
+        staticThrottle = !!body.status.static_throttle;
+        updateControlUI();
       }
-      showToast(`已切换参数：${(body.status.bitrate/1e6).toFixed(0)} Mbps · ${body.status.target_fps} fps`);
+      showToast(`已切换：${(body.status.bitrate/1e6).toFixed(0)} Mbps · ${body.status.target_fps} fps · 静止省流${staticThrottle ? '开' : '关'}`);
     } catch (e) {
       showToast('参数切换失败: ' + e.message);
     }
@@ -327,6 +335,10 @@
     const fps = Number(selFPS.value);
     sessionStorage.setItem('kvm_fps', String(fps));
     if (token && pc) applyLiveStreamConfig({ fps });
+  });
+
+  btnStatic.addEventListener('click', () => {
+    if (token && pc) applyLiveStreamConfig({ static_throttle: !staticThrottle });
   });
 
   function mapCoords(ev) {
@@ -468,10 +480,42 @@
 
   function disconnect() {
     if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
+    if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+    prevStats = null;
     myLease = 0;
     if (dc) { try { dc.close(); } catch {} dc = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
     updateControlUI();
+  }
+
+  async function pollWebRTCStats() {
+    if (!pc || pc.connectionState !== 'connected') return;
+    try {
+      const stats = await pc.getStats();
+      stats.forEach(s => {
+        if (s.type === 'inbound-rtp' && s.kind === 'video') {
+          if (prevStats && s.timestamp > prevStats.ts) {
+            const dt = (s.timestamp - prevStats.ts) / 1000;
+            const kbps = ((s.bytesReceived - prevStats.bytes) * 8) / dt / 1000;
+            const dEmit = (s.jitterBufferEmittedCount || 0) - prevStats.jbCount;
+            const jbMS = dEmit > 0 ? ((s.jitterBufferDelay - prevStats.jbDelay) / dEmit) * 1000 : 0;
+            const dDec = (s.framesDecoded || 0) - prevStats.decFrames;
+            const decMS = dDec > 0 ? ((s.totalDecodeTime - prevStats.decTime) / dDec) * 1000 : 0;
+            const hw = s.powerEfficientDecoder ? 'HW' : (s.decoderImplementation ? s.decoderImplementation.slice(0, 6) : 'SW');
+            const bw = kbps >= 1000 ? (kbps / 1000).toFixed(2) + 'Mbps' : kbps.toFixed(0) + 'kbps';
+            decBadge.textContent = `JB ${jbMS.toFixed(1)}ms · Dec ${decMS.toFixed(1)}ms (${hw}) · ${bw}`;
+          }
+          prevStats = {
+            ts: s.timestamp,
+            bytes: s.bytesReceived || 0,
+            jbDelay: s.jitterBufferDelay || 0,
+            jbCount: s.jitterBufferEmittedCount || 0,
+            decTime: s.totalDecodeTime || 0,
+            decFrames: s.framesDecoded || 0
+          };
+        }
+      });
+    } catch {}
   }
 
   async function connect() {
@@ -487,6 +531,15 @@
       applyCodecPreference(transceiver, reqCodec);
 
       pc.ontrack = ev => {
+        // Request zero jitter-buffer & playout delay for interactive KVM
+        if (ev.receiver) {
+          if ('jitterBufferTarget' in ev.receiver) {
+            try { ev.receiver.jitterBufferTarget = 0; } catch {}
+          }
+          if ('playoutDelayHint' in ev.receiver) {
+            try { ev.receiver.playoutDelayHint = 0; } catch {}
+          }
+        }
         if (video.srcObject !== ev.streams[0]) {
           video.srcObject = ev.streams[0];
           video.play().catch(() => {});
@@ -498,6 +551,7 @@
         if (st === 'connected') {
           setStatus('ok', '已连接 (' + role + ')');
           btnSnap.disabled = false;
+          if (!statsTimer) statsTimer = setInterval(pollWebRTCStats, 1000);
         } else if (st === 'disconnected' || st === 'failed' || st === 'closed') {
           setStatus('err', '连接断开: ' + st);
           myLease = 0;
@@ -522,6 +576,7 @@
             metaBadge.textContent = `${v.width}×${v.height} ${v.fps.toFixed(1)}fps · ${msg.status.codec.toUpperCase()} ${(msg.status.bitrate/1e6).toFixed(0)}M · ${e.last_ms.toFixed(1)}ms`;
             syncBitrateOption(msg.status.bitrate);
             syncFPSOptions(msg.status.supported_fps, msg.status.target_fps);
+            if (typeof msg.status.static_throttle === 'boolean') staticThrottle = msg.status.static_throttle;
             if (!c.available) hidBadge.textContent = 'HID: 仅预览';
             else if (!c.ready) hidBadge.textContent = 'HID: USB 未就绪';
             else hidBadge.textContent = c.owner ? `HID: ${c.owner}` : 'HID: 就绪 (空闲)';

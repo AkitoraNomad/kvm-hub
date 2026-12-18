@@ -139,7 +139,7 @@ func run(ctx context.Context, args []string) error {
 	listen := fs.String("listen", ":8080", "HTTP/WebRTC listen address")
 	codec := fs.String("codec", "auto", "video codec mode: auto (prefer h265, fallback h264), h264, or h265")
 	bitrate := fs.Int("bitrate", 6_000_000, "target video bitrate in bps")
-	gop := fs.Int("gop", 60, "GOP length in frames (0 = 2*fps)")
+	gop := fs.Int("gop", 300, "GOP length in frames (0 = 10*fps)")
 	workerBin := fs.String("encoder-worker", encoder.FindDefaultWorker(), "path to native MPP encoder worker binary (kvm-mpp-enc)")
 	encThreads := fs.Int("encoder-threads", 2, "NEON conversion threads for encoder worker")
 	token := fs.String("token", os.Getenv("KVM_NODE_TOKEN"), "master token (ai_gateway + controller + viewer); auto-generated if all tokens empty")

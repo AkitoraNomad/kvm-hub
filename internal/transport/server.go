@@ -54,10 +54,11 @@ type Server struct {
 
 	frameSig chan struct{}
 
-	mu         sync.Mutex
-	encodeCfg  encoder.Config
-	codecMode  string
-	peers      map[string]*peerSession
+	mu             sync.Mutex
+	encodeCfg      encoder.Config
+	codecMode      string
+	staticThrottle bool
+	peers          map[string]*peerSession
 	nextPeerID uint64
 	forceIDR   atomic.Bool
 	encActive  bool
@@ -96,7 +97,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.EncodeConfig.Bitrate = 6_000_000
 	}
 	if cfg.EncodeConfig.GOP <= 0 {
-		cfg.EncodeConfig.GOP = cfg.EncodeConfig.FPS * 2
+		cfg.EncodeConfig.GOP = cfg.EncodeConfig.FPS * 10
 	}
 	if len(cfg.SupportedFPS) == 0 {
 		cfg.SupportedFPS = []int{10, 20, 30, 50, 60}
@@ -106,13 +107,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		logger = log.Default()
 	}
 	s := &Server{
-		cfg:       cfg,
-		logger:    logger,
-		frameSig:  make(chan struct{}, 1),
-		encodeCfg: cfg.EncodeConfig,
-		codecMode: cfg.CodecMode,
-		peers:     make(map[string]*peerSession),
-		mux:       http.NewServeMux(),
+		cfg:            cfg,
+		logger:         logger,
+		frameSig:       make(chan struct{}, 1),
+		encodeCfg:      cfg.EncodeConfig,
+		codecMode:      cfg.CodecMode,
+		staticThrottle: true,
+		peers:          make(map[string]*peerSession),
+		mux:            http.NewServeMux(),
 	}
 	s.routes()
 	return s, nil
@@ -221,16 +223,17 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type statusResponse struct {
-	Role         Role        `json:"role"`
-	Codec        string      `json:"codec"`
-	CodecMode    string      `json:"codec_mode"`
-	Bitrate      int         `json:"bitrate"`
-	TargetFPS    int         `json:"target_fps"`
-	SupportedFPS []int       `json:"supported_fps"`
-	Peers        int         `json:"peers"`
-	Video        videoStatus `json:"video"`
-	Control      hidStatus   `json:"control"`
-	Encode       encodeStats `json:"encode"`
+	Role           Role        `json:"role"`
+	Codec          string      `json:"codec"`
+	CodecMode      string      `json:"codec_mode"`
+	Bitrate        int         `json:"bitrate"`
+	TargetFPS      int         `json:"target_fps"`
+	SupportedFPS   []int       `json:"supported_fps"`
+	StaticThrottle bool        `json:"static_throttle"`
+	Peers          int         `json:"peers"`
+	Video          videoStatus `json:"video"`
+	Control        hidStatus   `json:"control"`
+	Encode         encodeStats `json:"encode"`
 }
 
 type videoStatus struct {
@@ -298,18 +301,20 @@ func (s *Server) buildStatus(role Role) statusResponse {
 	peers := len(s.peers)
 	ecfg := s.encodeCfg
 	cmode := s.codecMode
+	sth := s.staticThrottle
 	s.mu.Unlock()
 
 	return statusResponse{
-		Role:         role,
-		Codec:        string(ecfg.Codec),
-		CodecMode:    cmode,
-		Bitrate:      ecfg.Bitrate,
-		TargetFPS:    ecfg.FPS,
-		SupportedFPS: s.cfg.SupportedFPS,
-		Peers:        peers,
-		Video:        vs,
-		Control:      hs,
+		Role:           role,
+		Codec:          string(ecfg.Codec),
+		CodecMode:      cmode,
+		Bitrate:        ecfg.Bitrate,
+		TargetFPS:      ecfg.FPS,
+		SupportedFPS:   s.cfg.SupportedFPS,
+		StaticThrottle: sth,
+		Peers:          peers,
+		Video:          vs,
+		Control:        hs,
 		Encode: encodeStats{
 			LastMS: float64(s.lastEncMS.Load()) / 1000.0,
 			Frames: s.encFrames.Load(),
@@ -319,12 +324,13 @@ func (s *Server) buildStatus(role Role) statusResponse {
 }
 
 type streamConfigRequest struct {
-	Codec   string `json:"codec,omitempty"`   // "auto", "h264", "h265"
-	Bitrate int    `json:"bitrate,omitempty"` // bps (500_000..30_000_000)
-	FPS     int    `json:"fps,omitempty"`     // target fps (5..60)
+	Codec          string `json:"codec,omitempty"`           // "auto", "h264", "h265"
+	Bitrate        int    `json:"bitrate,omitempty"`         // bps (500_000..30_000_000)
+	FPS            int    `json:"fps,omitempty"`             // target fps (5..60)
+	StaticThrottle *bool  `json:"static_throttle,omitempty"` // skip encoding unchanged static frames
 }
 
-func (s *Server) applyStreamParams(codec string, bitrate, fps int) (reconnectNeeded bool, err error) {
+func (s *Server) applyStreamParams(codec string, bitrate, fps int, staticThrottle *bool) (reconnectNeeded bool, err error) {
 	if codec != "" && codec != "auto" && codec != string(encoder.CodecH264) && codec != string(encoder.CodecH265) {
 		return false, fmt.Errorf("unsupported codec %q (expected auto, h264, or h265)", codec)
 	}
@@ -349,7 +355,10 @@ func (s *Server) applyStreamParams(codec string, bitrate, fps int) (reconnectNee
 	}
 	if fps > 0 {
 		s.encodeCfg.FPS = fps
-		s.encodeCfg.GOP = fps * 2
+		s.encodeCfg.GOP = fps * 10
+	}
+	if staticThrottle != nil {
+		s.staticThrottle = *staticThrottle
 	}
 	newCodec := s.encodeCfg.Codec
 	newFPS := s.encodeCfg.FPS
@@ -359,7 +368,7 @@ func (s *Server) applyStreamParams(codec string, bitrate, fps int) (reconnectNee
 		if err := s.cfg.OnSetFPS(newFPS); err != nil {
 			s.mu.Lock()
 			s.encodeCfg.FPS = oldFPS
-			s.encodeCfg.GOP = oldFPS * 2
+			s.encodeCfg.GOP = oldFPS * 10
 			s.mu.Unlock()
 			return false, err
 		}
@@ -378,7 +387,7 @@ func (s *Server) handleStreamConfig(w http.ResponseWriter, r *http.Request, role
 		writeJSONError(w, http.StatusBadRequest, backend.ErrInvalidInput, "invalid stream config JSON", true)
 		return
 	}
-	reconnect, err := s.applyStreamParams(req.Codec, req.Bitrate, req.FPS)
+	reconnect, err := s.applyStreamParams(req.Codec, req.Bitrate, req.FPS, req.StaticThrottle)
 	auditLog(s.logger, string(role), role, "stream_config",
 		fmt.Sprintf("codec=%s bitrate=%d fps=%d", req.Codec, req.Bitrate, req.FPS), err)
 	if err != nil {

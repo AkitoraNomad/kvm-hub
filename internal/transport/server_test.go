@@ -450,4 +450,46 @@ func TestAutoCodecNegotiationAndStreamConfig(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !out.OK || switchedFPS != 60 || out.Status.Bitrate != 12_000_000 || out.Status.TargetFPS != 60 {
 		t.Fatalf("controller stream config = %d %+v switchedFPS=%d", resp.StatusCode, out, switchedFPS)
 	}
+
+	// Verify static_throttle toggle
+	req, _ = http.NewRequest("POST", ts.URL+"/api/v1/stream", bytes.NewReader([]byte(`{"static_throttle":false}`)))
+	req.Header.Set("Authorization", "Bearer tok-c")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || out.Status.StaticThrottle {
+		t.Fatalf("expected static_throttle=false, got %d %+v", resp.StatusCode, out)
+	}
+}
+
+func TestLumaGridDeadband(t *testing.T) {
+	var g lumaGrid
+	makeFrame := func(val byte) *capture.Frame {
+		data := make([]byte, 64*64*2)
+		for i := 0; i < len(data); i += 2 {
+			data[i] = val
+			data[i+1] = 128
+		}
+		f := capture.NewFrame(capture.Format{Width: 64, Height: 64, Stride: 128, Pixel: "YUYV"}, data, nil)
+		f.Generation = 1
+		return f
+	}
+	f0 := makeFrame(100)
+	if !g.changed(f0, 8) {
+		t.Fatal("first frame must report changed")
+	}
+	// Small 3-LSB HDMI noise across frame must be ignored
+	fNoise := makeFrame(103)
+	if g.changed(fNoise, 8) {
+		t.Fatal("3-LSB noise should not trigger changed")
+	}
+	// Single-pixel strong change (e.g. cursor/text) must trigger immediately
+	fCursor := makeFrame(100)
+	fCursor.Data[0] = 130
+	if !g.changed(fCursor, 8) {
+		t.Fatal("strong cursor change must trigger immediately")
+	}
 }
