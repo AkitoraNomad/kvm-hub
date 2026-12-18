@@ -20,7 +20,10 @@ var _ backend.Provider = Provider{}
 func (Provider) Devices() []capture.Device                { return capture.Devices() }
 func (Provider) Modes(path, format string) []capture.Mode { return capture.Modes(path, format) }
 func (Provider) DefaultPort() string                      { return hid.DefaultPort() }
-func (Provider) Ports() []string                          { return append(hid.Ports(), hid.BLEPorts()...) }
+func (Provider) Ports() []string {
+	ports := append(hid.GadgetPorts(), hid.Ports()...)
+	return append(ports, hid.BLEPorts()...)
+}
 func (Provider) DisplayNode(path string) string {
 	if path == "" {
 		return ""

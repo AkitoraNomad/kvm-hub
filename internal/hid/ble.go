@@ -35,6 +35,9 @@ type Connection interface {
 }
 
 func OpenDevice(port string) (Connection, error) {
+	if strings.HasPrefix(port, GadgetPrefix) || port == "hidg" {
+		return OpenGadget(port)
+	}
 	if !strings.HasPrefix(port, BLEPrefix) {
 		return Open(port)
 	}

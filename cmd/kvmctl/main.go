@@ -50,6 +50,9 @@ func run(ctx context.Context, args []string) error {
 				}
 			}
 		}
+		for _, v := range hid.GadgetPorts() {
+			fmt.Println(v, "USB HID Gadget")
+		}
 		for _, v := range hid.Ports() {
 			fmt.Println(v, "CH340")
 		}
