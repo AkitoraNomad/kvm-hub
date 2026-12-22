@@ -573,7 +573,11 @@
           if (msg.type === 'state' && msg.status) {
             myLease = msg.my_lease || 0;
             const v = msg.status.video, c = msg.status.control, e = msg.status.encode;
-            metaBadge.textContent = `${v.width}×${v.height} ${v.fps.toFixed(1)}fps · ${msg.status.codec.toUpperCase()} ${(msg.status.bitrate/1e6).toFixed(0)}M · ${e.last_ms.toFixed(1)}ms`;
+            if (!v.online) {
+              metaBadge.textContent = v.sleeping ? '视频: 休眠待机' : '视频: 唤醒中...';
+            } else {
+              metaBadge.textContent = `${v.width}×${v.height} ${v.fps.toFixed(1)}fps · ${msg.status.codec.toUpperCase()} ${(msg.status.bitrate/1e6).toFixed(0)}M · ${e.last_ms.toFixed(1)}ms`;
+            }
             syncBitrateOption(msg.status.bitrate);
             syncFPSOptions(msg.status.supported_fps, msg.status.target_fps);
             if (typeof msg.status.static_throttle === 'boolean') staticThrottle = msg.status.static_throttle;

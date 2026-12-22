@@ -38,7 +38,8 @@ type ControlSession interface {
 
 type ServerConfig struct {
 	Video          backend.Video
-	Control        ControlSession // optional; nil runs read-only video mode
+	Capture        CaptureController  // optional; enables on-demand wake/idle sleep
+	Control        ControlSession     // optional; nil runs read-only video mode
 	EncoderFactory encoder.Factory
 	EncodeConfig   encoder.Config
 	CodecMode      string             // "auto" (default), "h264", or "h265"
@@ -157,6 +158,9 @@ func (s *Server) Close() {
 
 	for _, p := range peers {
 		p.close()
+		if s.cfg.Capture != nil {
+			s.cfg.Capture.Release()
+		}
 	}
 	if encCancel != nil {
 		encCancel()
@@ -238,6 +242,7 @@ type statusResponse struct {
 
 type videoStatus struct {
 	Online     bool    `json:"online"`
+	Sleeping   bool    `json:"sleeping,omitempty"`
 	Width      int     `json:"width"`
 	Height     int     `json:"height"`
 	Pixel      string  `json:"pixel"`
@@ -267,8 +272,10 @@ type encodeStats struct {
 func (s *Server) buildStatus(role Role) statusResponse {
 	st, verr := s.cfg.Video.Status()
 	fps, _ := st.Rates()
+	sleeping := s.cfg.Capture != nil && s.cfg.Capture.Sleeping()
 	vs := videoStatus{
-		Online:     verr == nil && st.Width > 0 && capture.Fresh(st.Last),
+		Online:     !sleeping && verr == nil && st.Width > 0 && capture.Fresh(st.Last),
+		Sleeping:   sleeping,
 		Width:      st.Width,
 		Height:     st.Height,
 		Pixel:      st.Pixel,
@@ -431,6 +438,12 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request, role Role)
 		req.Color = r.URL.Query().Get("color") != "0"
 	}
 
+	if s.cfg.Capture != nil {
+		if err := s.cfg.Capture.WaitReady(r.Context()); err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, backend.ErrStaleFrame, "video waking timed out: "+err.Error(), true)
+			return
+		}
+	}
 	after := capture.Stamp{Generation: req.AfterGeneration, Version: req.AfterVersion}
 	sample, err := s.cfg.Video.Sample(r.Context(), after, req.Color)
 	if err != nil {
@@ -536,6 +549,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request, role Role)
 	}
 	if act.Principal == "" {
 		act.Principal = "ai_gateway"
+	}
+	if s.cfg.Capture != nil {
+		s.cfg.Capture.Touch()
 	}
 	err := s.cfg.Control.Perform(r.Context(), act)
 	// Audit without ever logging raw typed text.

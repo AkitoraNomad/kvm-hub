@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -36,68 +35,6 @@ func main() {
 
 	if err := run(ctx, os.Args[1:]); err != nil {
 		log.Fatal(err)
-	}
-}
-
-type feedRunner struct {
-	root   context.Context
-	feed   *capture.Feed
-	notify func()
-
-	mu     sync.Mutex
-	cfg    capture.Config
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-func (r *feedRunner) startLocked() {
-	cctx, cancel := context.WithCancel(r.root)
-	done := make(chan struct{})
-	cfg := r.cfg
-	r.cancel = cancel
-	r.done = done
-	go func() {
-		defer close(done)
-		log.Printf("video capture starting: device=%s %dx%d@%dfps %s",
-			cfg.Device, cfg.Width, cfg.Height, cfg.FPS, cfg.Format)
-		// dedup=false so WebRTC encoder gets steady frame cadence when active.
-		r.feed.Run(cctx, cfg, false, r.notify)
-	}()
-}
-
-func (r *feedRunner) Start() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.startLocked()
-}
-
-func (r *feedRunner) SetFPS(fps int) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.cfg.FPS == fps {
-		return nil
-	}
-	if r.cancel != nil {
-		r.cancel()
-		<-r.done
-	}
-	r.cfg.FPS = fps
-	r.startLocked()
-	return nil
-}
-
-func (r *feedRunner) Stop() {
-	r.mu.Lock()
-	cancel := r.cancel
-	done := r.done
-	r.cancel = nil
-	r.done = nil
-	r.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
 	}
 }
 
@@ -142,6 +79,7 @@ func run(ctx context.Context, args []string) error {
 	gop := fs.Int("gop", 300, "GOP length in frames (0 = 10*fps)")
 	workerBin := fs.String("encoder-worker", encoder.FindDefaultWorker(), "path to native MPP encoder worker binary (kvm-mpp-enc)")
 	encThreads := fs.Int("encoder-threads", 2, "NEON conversion threads for encoder worker")
+	captureIdle := fs.Duration("capture-idle-timeout", 30*time.Second, "stop V4L2 capture after this idle duration with no clients (0 disables auto-sleep)")
 	token := fs.String("token", os.Getenv("KVM_NODE_TOKEN"), "master token (ai_gateway + controller + viewer); auto-generated if all tokens empty")
 	ctrlToken := fs.String("controller-token", os.Getenv("KVM_NODE_CONTROLLER_TOKEN"), "controller-scoped token")
 	viewToken := fs.String("viewer-token", os.Getenv("KVM_NODE_VIEWER_TOKEN"), "read-only viewer token")
@@ -203,9 +141,10 @@ func run(ctx context.Context, args []string) error {
 		log.Printf("HID disabled (-port off); running in video-only mode")
 	}
 
-	runner := &feedRunner{root: ctx, feed: feed, cfg: cfg.Video}
+	runner := transport.NewIdleCapture(ctx, feed, cfg.Video, *captureIdle, log.Default())
 	srv, err := transport.NewServer(transport.ServerConfig{
 		Video:          feed,
+		Capture:        runner,
 		Control:        ctrl,
 		EncoderFactory: encFactory,
 		EncodeConfig:   encCfg,
@@ -219,7 +158,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	defer srv.Close()
 
-	runner.notify = srv.NotifyFrame
+	runner.SetNotify(srv.NotifyFrame)
 	runner.Start()
 	defer runner.Stop()
 

@@ -37,7 +37,7 @@
 - **P0（色彩转换与零拷贝路径）**：使用 ARM64 NEON (`vld2q_u8` + `vrhaddq_u8`) 直接将 V4L2 mmap 的 `YUYV` 帧写入 `librockchip_mpp` 分配的 16-行对齐（`1920×1088`）`MppBuffer` DMA 缓冲，替代 GStreamer `videoconvert`，同时消除 MPP 内部的非对齐内存拷贝。
 - **P1（官方 OPP 满频配置，非超频）**：通过 `kvm-node-perf.service` 持久化：
   - `/sys/class/devfreq/fdf40000.rkvenc/min_freq`：`297000000` → **`400000000`**（官方 OPP 最高标称档 `400 MHz`）
-  - `/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`：`ondemand` → **`performance`**（官方标称 `1.8 GHz`）
+  - `/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`：生产常驻推荐 **`ondemand`**（按需调频降低待机温度；极限低延迟压测时可临时设 `performance` 锁 `1.8 GHz`）
   - 内核三级温控（`60°C / 85°C passive`，`115°C critical`）保持不变。
 
 | 方案（1920×1080） | 色彩转换 | HEVC 硬编 | 同步/解析/排队 | **板端总延迟（avg / p99 / max）** | CPU（4 核=400%） |
@@ -76,8 +76,12 @@
 
 | 设备节点 | HID 接口 | 长度 | 字节布局 | 说明 |
 | --- | --- | --- | --- | --- |
-| `/dev/hidg0` | Boot Keyboard (`protocol=1, subclass=1`) | 8 字节 | `[mods(1), 0x00, k0..k5(6)]` | 6 键无冲标准键盘，含 5-bit LED 输出报告，兼容 BIOS/UEFI |
-| `/dev/hidg1` | Absolute Mouse (`protocol=2, subclass=0, no_out_endpoint=1`) | 7 字节 | `[buttons(1), x_lo, x_hi, y_lo, y_hi, wheel(int8), hpan(int8)]` | 5 键位图（bit0~4）、绝对坐标 `0..32767`（小端 uint16）、垂直滚轮与水平 AC Pan（`0x0238`），与 ESP32-S3 能力完全对齐 |
+| `/dev/hidg0` | Boot Keyboard (`protocol=1, subclass=1`) | 8 字节 | `[mods(1), 0x00, k0..k5(6)]` | 6 键无冲标准键盘（63 字节 USB HID 1.11 Appendix B.1 描述符），含 5-bit LED 输出报告，兼容 BIOS/UEFI |
+| `/dev/hidg1` | Absolute Mouse (`protocol=0, subclass=0, no_out_endpoint=1`) | 7 字节 | `[buttons(1), x_lo, x_hi, y_lo, y_hi, wheel(int8), hpan(int8)]` | 5 键位图（bit0~4）、绝对坐标 `0..32767`（小端 uint16）、垂直滚轮与水平 AC Pan（`0x0238`，78 字节描述符），与 ESP32-S3 能力完全对齐 |
+
+> **关键避坑（`configfs` 写入 `report_desc`）**：
+> 1. Debian 下 `/bin/sh` 为 `dash`，内置 `printf` 不支持 `\xHH` 转义，会写入字面 ASCII 导致目标机拒收 HID 描述符、IN 端点永不轮询；
+> 2. 鼠标描述符含 AC Pan (`0x0a 0x38 0x02`)，在 `configfs` 中必须用**单次 `write(2)` 系统调用**原子写入完整二进制（例如脚本中用 `python3` `os.write`），避免分片写入被 `f_hid` 覆盖截断。
 
 ### 3.4 5V 供电与防反灌硬件接线规范
 - ROCK 3C 的 OTG 口为标准 **USB-A**，板载 `SY6280AAC` 高边开关在关闭态自带防反灌保护，软件切 `peripheral` 后 `vcc5v0_otg` 处于 `disabled`。

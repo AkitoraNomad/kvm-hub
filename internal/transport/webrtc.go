@@ -372,6 +372,10 @@ func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request, role 
 		writeJSONError(w, http.StatusBadRequest, backend.ErrInvalidInput, err.Error(), true)
 		return
 	}
+	if s.cfg.Capture != nil {
+		// Warm up V4L2 capture in parallel with WebRTC ICE/SDP setup.
+		s.cfg.Capture.Touch()
+	}
 	if role.CanControl() && (req.Bitrate > 0 || req.FPS > 0) {
 		if _, err := s.applyStreamParams(codecMode, req.Bitrate, req.FPS, nil); err != nil {
 			writeJSONError(w, http.StatusBadRequest, backend.ErrInvalidInput, err.Error(), true)
@@ -564,6 +568,9 @@ func (s *Server) addPeer(p *peerSession) {
 		go s.runEncoderLoop(ctx, done)
 	}
 	s.mu.Unlock()
+	if s.cfg.Capture != nil {
+		s.cfg.Capture.Acquire()
+	}
 	s.NotifyFrame()
 }
 
@@ -584,6 +591,9 @@ func (s *Server) removePeer(id string) {
 
 	if ok {
 		p.close()
+		if s.cfg.Capture != nil {
+			s.cfg.Capture.Release()
+		}
 	}
 	if encCancel != nil {
 		encCancel()
