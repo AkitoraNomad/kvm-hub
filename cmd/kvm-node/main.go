@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -59,6 +60,13 @@ func supportedFPSFor(driver local.Provider, cfg capture.Config) []int {
 	return rates
 }
 
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func run(ctx context.Context, args []string) error {
 	driver := local.Provider{}
 	defaultPort := hid.DefaultPort()
@@ -74,15 +82,19 @@ func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("kvm-node", flag.ContinueOnError)
 	cfg.Flags(fs)
 	listen := fs.String("listen", ":8080", "HTTP/WebRTC listen address")
+	listenTLS := fs.String("listen-tls", ":8443", "HTTPS/WebRTC listen address for Secure Context / Keyboard Lock (empty disables HTTPS)")
+	tlsDir := fs.String("tls-dir", "", "directory for auto-generated self-signed TLS cert/key (default ~/.local/share/kvm-node/tls)")
 	codec := fs.String("codec", "auto", "video codec mode: auto (prefer h265, fallback h264), h264, or h265")
 	bitrate := fs.Int("bitrate", 6_000_000, "target video bitrate in bps")
 	gop := fs.Int("gop", 300, "GOP length in frames (0 = 10*fps)")
 	workerBin := fs.String("encoder-worker", encoder.FindDefaultWorker(), "path to native MPP encoder worker binary (kvm-mpp-enc)")
 	encThreads := fs.Int("encoder-threads", 2, "NEON conversion threads for encoder worker")
 	captureIdle := fs.Duration("capture-idle-timeout", 30*time.Second, "stop V4L2 capture after this idle duration with no clients (0 disables auto-sleep)")
-	token := fs.String("token", os.Getenv("KVM_NODE_TOKEN"), "master token (ai_gateway + controller + viewer); auto-generated if all tokens empty")
-	ctrlToken := fs.String("controller-token", os.Getenv("KVM_NODE_CONTROLLER_TOKEN"), "controller-scoped token")
-	viewToken := fs.String("viewer-token", os.Getenv("KVM_NODE_VIEWER_TOKEN"), "read-only viewer token")
+	user := fs.String("user", envOr("KVM_NODE_USER", "akitora"), "web login username")
+	pass := fs.String("password", envOr("KVM_NODE_PASSWORD", "akitora"), "web login password")
+	token := fs.String("token", os.Getenv("KVM_NODE_TOKEN"), "optional bearer token (ai_gateway + controller + viewer)")
+	ctrlToken := fs.String("controller-token", os.Getenv("KVM_NODE_CONTROLLER_TOKEN"), "optional controller-scoped bearer token")
+	viewToken := fs.String("viewer-token", os.Getenv("KVM_NODE_VIEWER_TOKEN"), "optional read-only viewer bearer token")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -91,13 +103,14 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	auth := transport.AuthConfig{
+		Username:        *user,
+		Password:        *pass,
 		ViewerToken:     *viewToken,
 		ControllerToken: *ctrlToken,
 		AIGatewayToken:  *token,
 	}
 	if !auth.Configured() {
-		auth.AIGatewayToken = transport.GenerateToken()
-		log.Printf("generated session token (full access): %s", auth.AIGatewayToken)
+		return errors.New("authentication must be configured via -user/-password or token flags")
 	}
 
 	codecMode := strings.ToLower(strings.TrimSpace(*codec))
@@ -134,9 +147,13 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return fmt.Errorf("open HID %q: %w", cfg.Port, err)
 		}
-		ctrl = local.NewControl(feed, dev)
+		lc := local.NewControl(feed, dev)
+		// Tolerate transient WAN/WireGuard jitter and background tab throttling
+		// without revoking the interactive control lease.
+		lc.SetTTL(30 * time.Second)
+		ctrl = lc
 		defer ctrl.Close()
-		log.Printf("HID device opened: %s", cfg.Port)
+		log.Printf("HID device opened: %s (lease_ttl=30s)", cfg.Port)
 	} else {
 		log.Printf("HID disabled (-port off); running in video-only mode")
 	}
@@ -167,25 +184,58 @@ func run(ctx context.Context, args []string) error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	var httpsSrv *http.Server
+	if addr := strings.TrimSpace(*listenTLS); addr != "" {
+		cert, certPath, terr := transport.EnsureSelfSignedTLS(*tlsDir)
+		if terr != nil {
+			log.Printf("WARNING: HTTPS disabled (self-signed cert failed: %v)", terr)
+		} else {
+			httpsSrv = &http.Server{
+				Addr:              addr,
+				Handler:           srv.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				TLSConfig: &tls.Config{
+					MinVersion:   tls.VersionTLS12,
+					Certificates: []tls.Certificate{cert},
+				},
+			}
+			log.Printf("HTTPS self-signed certificate ready: %s", certPath)
+		}
+	}
+
+	errCh := make(chan error, 2)
 	go func() {
 		log.Printf("kvm-node listening on http://%s", *listen)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
-		close(errCh)
 	}()
+	if httpsSrv != nil {
+		go func() {
+			log.Printf("kvm-node listening on https://%s (Secure Context / Keyboard Lock)", httpsSrv.Addr)
+			if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+	}
 
 	select {
 	case <-ctx.Done():
 		log.Printf("shutting down kvm-node...")
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = httpSrv.Shutdown(shutCtx)
+		if httpsSrv != nil {
+			_ = httpsSrv.Shutdown(shutCtx)
+		}
 		shutCancel()
 		srv.Close()
 		runner.Stop()
 		return nil
 	case err := <-errCh:
+		if httpsSrv != nil {
+			_ = httpsSrv.Close()
+		}
+		_ = httpSrv.Close()
 		srv.Close()
 		return err
 	}

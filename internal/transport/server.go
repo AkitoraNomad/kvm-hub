@@ -29,11 +29,12 @@ import (
 //go:embed web/index.html
 var webFS embed.FS
 
-// ControlSession extends backend.Control with emergency forced release (preemption),
-// matching *local.Control / *kvm.Session.
+// ControlSession extends backend.Control with emergency forced release (preemption)
+// and non-revoking input clearing, matching *local.Control / *kvm.Session.
 type ControlSession interface {
 	backend.Control
 	Release()
+	ClearInputs(kvm.Lease) error
 }
 
 type ServerConfig struct {
@@ -179,6 +180,8 @@ func (s *Server) routes() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	s.mux.HandleFunc("/api/v1/login", s.handleLogin)
+	s.mux.HandleFunc("/api/v1/logout", s.handleLogout)
 	s.mux.HandleFunc("/api/v1/status", s.withAuth(RoleViewer, s.handleStatus))
 	s.mux.HandleFunc("/api/v1/stream", s.withAuth(RoleController, s.handleStreamConfig))
 	s.mux.HandleFunc("/api/v1/webrtc/offer", s.withAuth(RoleViewer, s.handleWebRTCOffer))
@@ -191,7 +194,7 @@ func (s *Server) withAuth(minRole Role, next func(http.ResponseWriter, *http.Req
 	return func(w http.ResponseWriter, r *http.Request) {
 		role, ok := s.cfg.Auth.Authenticate(r)
 		if !ok {
-			writeJSONError(w, http.StatusUnauthorized, backend.ErrUnauthorized, "invalid or missing bearer token", true)
+			writeJSONError(w, http.StatusUnauthorized, backend.ErrUnauthorized, "请先登录", true)
 			return
 		}
 		allowed := false
@@ -209,6 +212,46 @@ func (s *Server) withAuth(minRole Role, next func(http.ResponseWriter, *http.Req
 		}
 		next(w, r, role)
 	}
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.cfg.Auth.PasswordEnabled() {
+		writeJSONError(w, http.StatusBadRequest, backend.ErrInvalidInput, "password login is not configured on this node", true)
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, backend.ErrInvalidInput, "invalid login request", true)
+		return
+	}
+	if !s.cfg.Auth.ValidateCredentials(req.Username, req.Password) {
+		auditLog(s.logger, req.Username, "", "login", r.RemoteAddr, errors.New("invalid credentials"))
+		writeJSONError(w, http.StatusUnauthorized, backend.ErrUnauthorized, "用户名或密码错误", true)
+		return
+	}
+	http.SetCookie(w, s.cfg.Auth.IssueSessionCookie(time.Now()))
+	auditLog(s.logger, req.Username, RoleAIGateway, "login", r.RemoteAddr, nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"role":     RoleAIGateway,
+		"username": s.cfg.Auth.Username,
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	http.SetCookie(w, ClearSessionCookie())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

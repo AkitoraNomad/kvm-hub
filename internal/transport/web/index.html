@@ -33,6 +33,7 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { background: #7f1d1d; border-color: #b91c1c; color: #fee2e2; }
   button.active { background: #166534; border-color: #22c55e; color: #dcfce7; }
+  button.paused { background: #78350f; border-color: #f59e0b; color: #fef3c7; }
   .ctrl-group { display: inline-flex; align-items: center; gap: 4px; }
   .ctrl-group label { color: var(--muted); font-size: 12px; }
   #toolbar {
@@ -48,6 +49,7 @@
     position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
     background: rgba(20,30,44,0.95); border: 1px solid var(--border); color: var(--ink);
     padding: 8px 14px; border-radius: 8px; font-size: 12px; display: none; z-index: 30;
+    max-width: 90vw; text-align: center;
   }
   #toast.show { display: block; }
   #login {
@@ -56,7 +58,7 @@
   }
   #login.hidden { display: none; }
   .card {
-    width: min(400px, 92vw); padding: 24px; border-radius: 12px;
+    width: min(380px, 92vw); padding: 24px; border-radius: 12px;
     background: var(--panel); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px;
   }
   .card h2 { margin: 0; font-size: 18px; }
@@ -106,60 +108,71 @@
     </select>
   </span>
   <button id="btnStatic" class="active" disabled title="静止画面自动降频到 1fps 节省 95% 流量">静止省流</button>
-  <button id="btnControl" disabled>启用键鼠</button>
+  <button id="btnControl" disabled title="启用后切走标签页仅暂停发键鼠，不会自动断开">启用键鼠</button>
+  <button id="btnKeyLock" disabled title="全屏并请求接管系统全局快捷键（Alt+Tab / Win / Esc / Ctrl+W）">全局键盘</button>
   <button id="btnPreempt" disabled title="抢占当前控制权">抢占</button>
   <button id="btnReleaseAll" class="danger" disabled title="紧急释放全部按键与鼠标">全释放</button>
   <button id="btnScale" title="切换适应窗口 / 1:1 原始像素">1:1</button>
   <button id="btnSnap" disabled>截图</button>
   <button id="btnFull">全屏</button>
   <button id="btnReconnect">重连</button>
+  <button id="btnLogout" title="退出当前登录会话">退出</button>
 </header>
 <div id="toolbar">
-  <span style="color:var(--muted)">快捷组合键（F10 退出控制）：</span>
+  <span style="color:var(--muted)">快捷组合键（切走标签页自动暂停发键，Ctrl+Alt+F12 可手动释放）：</span>
   <button data-chord="CTRL ALT DELETE">Ctrl+Alt+Del</button>
   <button data-chord="GUI">Win / Super</button>
   <button data-chord="ALT TAB">Alt+Tab</button>
   <button data-chord="ESC">Esc</button>
   <button data-chord="CTRL C">Ctrl+C</button>
   <button data-chord="CTRL V">Ctrl+V</button>
-  <button data-chord="F10">发 F10 到目标</button>
 </div>
 <main id="stage">
   <video id="video" autoplay playsinline muted tabindex="0"></video>
+  <div id="toast"></div>
 </main>
-<div id="toast"></div>
 
-<div id="login">
+<div id="login" class="hidden">
   <form class="card" id="loginForm">
-    <h2>连接 KVM-Node</h2>
-    <p>请输入节点访问令牌（Viewer / Controller / AI Gateway）。</p>
-    <input id="tokenInput" type="password" placeholder="Bearer Token" autocomplete="off" required />
+    <h2>登录 KVM-Node</h2>
+    <p>请输入用户名与密码以连接远程桌面。</p>
+    <input id="userInput" name="username" type="text" placeholder="用户名" autocomplete="username" required />
+    <input id="passInput" name="password" type="password" placeholder="密码" autocomplete="current-password" required />
     <div id="errMsg"></div>
-    <button class="primary" type="submit">连接远程桌面</button>
+    <button class="primary" type="submit">登录并连接</button>
   </form>
 </div>
 
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const video = $('video');
+  const stage = $('stage'), video = $('video');
   const dot = $('dot'), statusText = $('statusText'), metaBadge = $('metaBadge'), decBadge = $('decBadge'), hidBadge = $('hidBadge');
   const selCodec = $('selCodec'), selBitrate = $('selBitrate'), selFPS = $('selFPS'), btnStatic = $('btnStatic');
-  const btnControl = $('btnControl'), btnPreempt = $('btnPreempt'), btnReleaseAll = $('btnReleaseAll');
-  const btnScale = $('btnScale'), btnSnap = $('btnSnap'), btnFull = $('btnFull'), btnReconnect = $('btnReconnect');
-  const toolbar = $('toolbar'), login = $('login'), tokenInput = $('tokenInput'), errMsg = $('errMsg'), toast = $('toast');
+  const btnControl = $('btnControl'), btnKeyLock = $('btnKeyLock'), btnPreempt = $('btnPreempt'), btnReleaseAll = $('btnReleaseAll');
+  const btnScale = $('btnScale'), btnSnap = $('btnSnap'), btnFull = $('btnFull'), btnReconnect = $('btnReconnect'), btnLogout = $('btnLogout');
+  const toolbar = $('toolbar'), login = $('login'), userInput = $('userInput'), passInput = $('passInput'), errMsg = $('errMsg'), toast = $('toast');
 
-  let token = '';
   let pc = null, dc = null;
   let role = '';
   let myLease = 0;
+  let wantControl = false;
+  let loggedOut = false;
+  let keyLocked = false;
+  let keyLockBusy = false;
   let staticThrottle = true;
-  let hbTimer = null, statsTimer = null;
+  let hbTimer = null, statsTimer = null, reconnTimer = null;
   let prevStats = null;
   let toastTimer = null;
   let lastPtr = null;
   let ptrScheduled = false;
   let fpsOptionsSynced = false;
+  const pressedKeys = new Set();
+  const pressedBtns = new Set();
+
+  function isTabFocused() {
+    return document.hasFocus() && !document.hidden;
+  }
 
   // Detect browser WebRTC H.265/HEVC decode capability
   function detectBrowserH265() {
@@ -176,11 +189,11 @@
   }
 
   // Restore saved stream preferences
-  const savedCodec = sessionStorage.getItem('kvm_codec');
+  const savedCodec = localStorage.getItem('kvm_codec');
   if (savedCodec && ['auto','h264','h265'].includes(savedCodec)) selCodec.value = savedCodec;
-  const savedBitrate = sessionStorage.getItem('kvm_bitrate');
+  const savedBitrate = localStorage.getItem('kvm_bitrate');
   if (savedBitrate) selBitrate.value = savedBitrate;
-  const savedFPS = sessionStorage.getItem('kvm_fps');
+  const savedFPS = localStorage.getItem('kvm_fps');
   if (savedFPS) selFPS.value = savedFPS;
 
   // Physical KeyboardEvent.code -> USB HID Usage ID
@@ -195,16 +208,17 @@
     ArrowRight:79,ArrowLeft:80,ArrowDown:81,ArrowUp:82,NumLock:83,
     NumpadDivide:84,NumpadMultiply:85,NumpadSubtract:86,NumpadAdd:87,NumpadEnter:88,
     Numpad1:89,Numpad2:90,Numpad3:91,Numpad4:92,Numpad5:93,Numpad6:94,Numpad7:95,Numpad8:96,Numpad9:97,Numpad0:98,NumpadDecimal:99,
+    IntlBackslash:100,ContextMenu:101,
     ControlLeft:224,ShiftLeft:225,AltLeft:226,MetaLeft:227,
     ControlRight:228,ShiftRight:229,AltRight:230,MetaRight:231
   };
   const BTN_MAP = { 0: 0, 2: 1, 1: 2, 3: 3, 4: 4 };
 
-  function showToast(msg) {
+  function showToast(msg, ms = 3000) {
     toast.textContent = msg;
     toast.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), ms);
   }
 
   function setStatus(state, text) {
@@ -213,7 +227,9 @@
   }
 
   function dcSend(obj) {
-    if (dc && dc.readyState === 'open') dc.send(JSON.stringify(obj));
+    if (dc && dc.readyState === 'open') {
+      try { dc.send(JSON.stringify(obj)); } catch {}
+    }
   }
 
   function syncFPSOptions(supported, currentFPS) {
@@ -245,23 +261,92 @@
     selBitrate.value = str;
   }
 
+  const hasKeyboardLockAPI = ('keyboard' in navigator) && typeof navigator.keyboard.lock === 'function';
+
+  async function acquireKeyboardLock(explicit = false) {
+    if (keyLockBusy) return keyLocked;
+    if (!hasKeyboardLockAPI) {
+      keyLocked = false;
+      updateControlUI();
+      if (explicit) {
+        const httpsURL = `https://${location.hostname}:8443/`;
+        const hint = window.isSecureContext
+          ? '当前浏览器不支持 Keyboard Lock API（请使用 Chromium/Chrome/Edge 且运行在原生 Wayland 模式，或在 KDE 窗口规则中允许忽略全局快捷键）'
+          : `HTTP 下浏览器禁用了系统级全局键锁（Alt+Tab / Super）。请改用 ${httpsURL} 访问以解锁全局键盘接管！`;
+        showToast(hint, 6500);
+      }
+      return false;
+    }
+    keyLockBusy = true;
+    try {
+      // Lock all supported system/browser shortcuts (Esc, Alt+Tab, Super/Meta, Ctrl+W, etc.)
+      await navigator.keyboard.lock();
+      keyLocked = true;
+      updateControlUI();
+      if (explicit) showToast('已向系统请求全局键盘接管（如弹出 KDE 权限框请点允许；长按 Esc 退出全屏）', 4500);
+      return true;
+    } catch (e) {
+      keyLocked = false;
+      updateControlUI();
+      if (explicit) showToast('全局键盘接管失败: ' + (e && e.message ? e.message : e), 4200);
+      return false;
+    } finally {
+      keyLockBusy = false;
+    }
+  }
+
+  function releaseKeyboardLock() {
+    if (keyLocked && 'keyboard' in navigator && typeof navigator.keyboard.unlock === 'function') {
+      try { navigator.keyboard.unlock(); } catch {}
+    }
+    keyLocked = false;
+    updateControlUI();
+  }
+
   function updateControlUI() {
     const canCtrl = (role === 'controller' || role === 'ai_gateway') && dc && dc.readyState === 'open';
     const active = myLease > 0;
+    const focused = isTabFocused();
     btnControl.disabled = !canCtrl;
+    btnKeyLock.disabled = !canCtrl;
     btnPreempt.disabled = !canCtrl || active;
     btnReleaseAll.disabled = !canCtrl;
     selBitrate.disabled = !canCtrl;
     selFPS.disabled = !canCtrl;
     btnStatic.disabled = !canCtrl;
     btnStatic.classList.toggle('active', staticThrottle);
-    btnControl.textContent = active ? '释放控制 (F10)' : '启用键鼠';
-    btnControl.classList.toggle('active', active);
-    video.classList.toggle('controlled', active);
+    btnControl.textContent = active ? (focused ? '释放控制' : '控制中(失焦暂停)') : '启用键鼠';
+    btnControl.classList.toggle('active', active && focused);
+    btnControl.classList.toggle('paused', active && !focused);
+    if (keyLocked) {
+      btnKeyLock.textContent = '全局键盘(已锁)';
+    } else if (!window.isSecureContext) {
+      btnKeyLock.textContent = '全局键盘(需HTTPS)';
+    } else if (!hasKeyboardLockAPI) {
+      btnKeyLock.textContent = '全局键盘(仅Chromium)';
+    } else {
+      btnKeyLock.textContent = '全局键盘';
+    }
+    btnKeyLock.classList.toggle('active', keyLocked);
+    video.classList.toggle('controlled', active && focused);
     toolbar.classList.toggle('show', active);
   }
 
+  function clearPressedInputs() {
+    if (myLease > 0 && (pressedKeys.size > 0 || pressedBtns.size > 0)) {
+      dcSend({ type: 'clear_inputs' });
+    }
+    pressedKeys.clear();
+    pressedBtns.clear();
+    lastPtr = null;
+  }
+
   function releaseControl(force = false) {
+    wantControl = false;
+    releaseKeyboardLock();
+    pressedKeys.clear();
+    pressedBtns.clear();
+    lastPtr = null;
     if (myLease > 0 || force) {
       dcSend({ type: 'release', force });
       myLease = 0;
@@ -283,7 +368,6 @@
     } else if (codecMode === 'h264') {
       preferred = [...caps.codecs.filter(isH264), ...caps.codecs.filter(isRTX)];
     } else {
-      // auto: put H.265 first, then H.264, then rest
       preferred = [
         ...caps.codecs.filter(isH265),
         ...caps.codecs.filter(isH264),
@@ -299,7 +383,8 @@
     try {
       const resp = await fetch('/api/v1/stream', {
         method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch)
       });
       const body = await resp.json().catch(() => ({}));
@@ -318,27 +403,25 @@
 
   selCodec.addEventListener('change', () => {
     const mode = selCodec.value;
-    sessionStorage.setItem('kvm_codec', mode);
-    if (token) {
-      showToast(`切换编码模式为 ${mode.toUpperCase()}，重新协商中...`);
-      connect();
-    }
+    localStorage.setItem('kvm_codec', mode);
+    showToast(`切换编码模式为 ${mode.toUpperCase()}，重新协商中...`);
+    connect();
   });
 
   selBitrate.addEventListener('change', () => {
     const bps = Number(selBitrate.value);
-    sessionStorage.setItem('kvm_bitrate', String(bps));
-    if (token && pc) applyLiveStreamConfig({ bitrate: bps });
+    localStorage.setItem('kvm_bitrate', String(bps));
+    if (pc) applyLiveStreamConfig({ bitrate: bps });
   });
 
   selFPS.addEventListener('change', () => {
     const fps = Number(selFPS.value);
-    sessionStorage.setItem('kvm_fps', String(fps));
-    if (token && pc) applyLiveStreamConfig({ fps });
+    localStorage.setItem('kvm_fps', String(fps));
+    if (pc) applyLiveStreamConfig({ fps });
   });
 
   btnStatic.addEventListener('click', () => {
-    if (token && pc) applyLiveStreamConfig({ static_throttle: !staticThrottle });
+    if (pc) applyLiveStreamConfig({ static_throttle: !staticThrottle });
   });
 
   function mapCoords(ev) {
@@ -366,14 +449,14 @@
 
   function flushPointer() {
     ptrScheduled = false;
-    if (myLease > 0 && lastPtr) {
+    if (myLease > 0 && isTabFocused() && lastPtr) {
       dcSend({ type: 'pointer', x: lastPtr.x, y: lastPtr.y });
       lastPtr = null;
     }
   }
 
   video.addEventListener('pointermove', ev => {
-    if (myLease === 0) return;
+    if (myLease === 0 || !isTabFocused()) return;
     const pt = mapCoords(ev);
     if (!pt) return;
     lastPtr = pt;
@@ -384,20 +467,22 @@
   });
 
   video.addEventListener('pointerdown', ev => {
-    if (myLease === 0) return;
+    if (myLease === 0 || !isTabFocused()) return;
     const b = BTN_MAP[ev.button];
     const pt = mapCoords(ev);
     if (b === undefined || !pt) return;
     ev.preventDefault();
     video.focus();
     lastPtr = null;
+    pressedBtns.add(b);
     dcSend({ type: 'button', button: b, down: true, x: pt.x, y: pt.y });
   });
 
   window.addEventListener('pointerup', ev => {
-    if (myLease === 0) return;
+    if (myLease === 0 || !isTabFocused()) return;
     const b = BTN_MAP[ev.button];
-    if (b === undefined) return;
+    if (b === undefined || !pressedBtns.has(b)) return;
+    pressedBtns.delete(b);
     const pt = mapCoords(ev);
     dcSend({ type: 'button', button: b, down: false, x: pt ? pt.x : -1, y: pt ? pt.y : -1 });
   });
@@ -405,7 +490,7 @@
   video.addEventListener('contextmenu', ev => { if (myLease > 0) ev.preventDefault(); });
 
   video.addEventListener('wheel', ev => {
-    if (myLease === 0) return;
+    if (myLease === 0 || !isTabFocused()) return;
     const pt = mapCoords(ev);
     if (!pt) return;
     ev.preventDefault();
@@ -414,51 +499,125 @@
     if (v || h) dcSend({ type: 'wheel', x: pt.x, y: pt.y, v, h });
   }, { passive: false });
 
+  // Capture-phase keyboard interception: active strictly when control is enabled & tab focused
   window.addEventListener('keydown', ev => {
-    if (myLease === 0) return;
-    if (ev.code === 'F10') {
+    if (myLease === 0 || !isTabFocused()) return;
+    // Allow Ctrl+Alt+F12 as an explicit local escape hatch without stealing bare F10
+    if (ev.code === 'F12' && ev.ctrlKey && ev.altKey && !ev.shiftKey && !ev.metaKey) {
       ev.preventDefault();
+      ev.stopPropagation();
       releaseControl(false);
+      showToast('已释放键鼠控制');
       return;
     }
     const code = KEY_MAP[ev.code];
     if (!code) return;
     ev.preventDefault();
+    ev.stopPropagation();
     if (ev.repeat) return;
+    pressedKeys.add(code);
     dcSend({ type: 'key', code, down: true });
-  });
+  }, { capture: true });
 
   window.addEventListener('keyup', ev => {
-    if (myLease === 0) return;
+    if (myLease === 0 || !isTabFocused()) return;
     const code = KEY_MAP[ev.code];
     if (!code) return;
     ev.preventDefault();
+    ev.stopPropagation();
+    pressedKeys.delete(code);
     dcSend({ type: 'key', code, down: false });
-  });
+  }, { capture: true });
 
-  window.addEventListener('blur', () => releaseControl(false));
-  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControl(false); });
+  // On blur / hidden: NEVER auto-release the control lease!
+  // Only pause forwarding and cleanly release any physically held keys so nothing sticks.
+  function onFocusChange() {
+    if (!isTabFocused()) {
+      clearPressedInputs();
+    }
+    updateControlUI();
+  }
+  window.addEventListener('blur', onFocusChange);
+  window.addEventListener('focus', onFocusChange);
+  document.addEventListener('visibilitychange', onFocusChange);
+
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement) {
+      video.focus();
+      if (myLease > 0) {
+        acquireKeyboardLock(false);
+      }
+    } else {
+      releaseKeyboardLock();
+    }
+  });
 
   btnControl.addEventListener('click', () => {
-    if (myLease > 0) releaseControl(false);
-    else { dcSend({ type: 'acquire', force: false }); video.focus(); }
+    if (myLease > 0) {
+      releaseControl(false);
+    } else {
+      wantControl = true;
+      dcSend({ type: 'acquire', force: false });
+      video.focus();
+      if (document.fullscreenElement) acquireKeyboardLock(false);
+    }
   });
-  btnPreempt.addEventListener('click', () => { dcSend({ type: 'acquire', force: true }); video.focus(); });
+
+  btnKeyLock.addEventListener('click', async () => {
+    if (keyLocked) {
+      releaseKeyboardLock();
+      showToast('已解除全局键盘锁定');
+      return;
+    }
+    if (!window.isSecureContext) {
+      const httpsURL = `https://${location.hostname}:8443/`;
+      showToast(`浏览器仅在 HTTPS 下允许全局键盘接管，请改用 ${httpsURL} 访问`, 6000);
+      return;
+    }
+    if (myLease === 0) {
+      wantControl = true;
+      dcSend({ type: 'acquire', force: false });
+    }
+    if (!document.fullscreenElement) {
+      try {
+        await stage.requestFullscreen();
+      } catch {}
+    }
+    await acquireKeyboardLock(true);
+    video.focus();
+  });
+
+  btnPreempt.addEventListener('click', () => {
+    wantControl = true;
+    dcSend({ type: 'acquire', force: true });
+    video.focus();
+  });
   btnReleaseAll.addEventListener('click', () => releaseControl(true));
   btnScale.addEventListener('click', () => {
     video.classList.toggle('native');
     btnScale.textContent = video.classList.contains('native') ? '适应' : '1:1';
   });
   btnFull.addEventListener('click', () => {
-    if (!document.fullscreenElement) $('stage').requestFullscreen().catch(() => {});
+    if (!document.fullscreenElement) stage.requestFullscreen().catch(() => {});
     else document.exitFullscreen().catch(() => {});
   });
   btnReconnect.addEventListener('click', () => connect());
+  btnLogout.addEventListener('click', async () => {
+    loggedOut = true;
+    releaseControl(false);
+    disconnect(true);
+    try { await fetch('/api/v1/logout', { method: 'POST', credentials: 'same-origin' }); } catch {}
+    errMsg.textContent = '';
+    login.classList.remove('hidden');
+    userInput.focus();
+  });
+
   btnSnap.addEventListener('click', async () => {
     try {
       const resp = await fetch('/api/v1/sample', {
         method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ color: true })
       });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -478,14 +637,29 @@
     });
   });
 
-  function disconnect() {
+  function disconnect(clearWant = false) {
+    if (reconnTimer) { clearTimeout(reconnTimer); reconnTimer = null; }
     if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
     if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
     prevStats = null;
     myLease = 0;
+    if (clearWant) wantControl = false;
+    pressedKeys.clear();
+    pressedBtns.clear();
+    releaseKeyboardLock();
     if (dc) { try { dc.close(); } catch {} dc = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
     updateControlUI();
+  }
+
+  function scheduleReconnect() {
+    if (loggedOut || reconnTimer || !login.classList.contains('hidden')) return;
+    reconnTimer = setTimeout(() => {
+      reconnTimer = null;
+      if (!loggedOut && login.classList.contains('hidden')) {
+        connect(true);
+      }
+    }, 2000);
   }
 
   async function pollWebRTCStats() {
@@ -518,8 +692,9 @@
     } catch {}
   }
 
-  async function connect() {
-    disconnect();
+  async function connect(silentInit = false) {
+    disconnect(false);
+    loggedOut = false;
     errMsg.textContent = '';
     setStatus('warn', '协商连接中...');
     const reqCodec = selCodec.value || 'auto';
@@ -531,7 +706,6 @@
       applyCodecPreference(transceiver, reqCodec);
 
       pc.ontrack = ev => {
-        // Request zero jitter-buffer & playout delay for interactive KVM
         if (ev.receiver) {
           if ('jitterBufferTarget' in ev.receiver) {
             try { ev.receiver.jitterBufferTarget = 0; } catch {}
@@ -549,13 +723,18 @@
         if (!pc) return;
         const st = pc.connectionState;
         if (st === 'connected') {
-          setStatus('ok', '已连接 (' + role + ')');
+          setStatus('ok', '已连接');
           btnSnap.disabled = false;
           if (!statsTimer) statsTimer = setInterval(pollWebRTCStats, 1000);
-        } else if (st === 'disconnected' || st === 'failed' || st === 'closed') {
-          setStatus('err', '连接断开: ' + st);
+          updateControlUI();
+        } else if (st === 'disconnected') {
+          // Transient ICE blip: keep myLease and wait for automatic ICE recovery
+          setStatus('warn', '网络波动，等待恢复...');
+        } else if (st === 'failed' || st === 'closed') {
+          setStatus('err', '连接断开，准备重连...');
           myLease = 0;
           updateControlUI();
+          if (st === 'failed') scheduleReconnect();
         }
       };
 
@@ -564,15 +743,25 @@
         updateControlUI();
         hbTimer = setInterval(() => {
           if (myLease > 0) dcSend({ type: 'heartbeat' });
-        }, 400);
+        }, 1000);
+        // If we reconnected after a real drop while user had control enabled, restore it
+        if (wantControl && myLease === 0) {
+          dcSend({ type: 'acquire', force: false });
+        }
       };
       dc.onclose = () => { myLease = 0; updateControlUI(); };
       dc.onmessage = ev => {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'state' && msg.status) {
+            const prevLease = myLease;
             myLease = msg.my_lease || 0;
             const v = msg.status.video, c = msg.status.control, e = msg.status.encode;
+            // If another peer explicitly took over control, stop auto-reacquiring
+            if (prevLease > 0 && myLease === 0 && c.owner) {
+              wantControl = false;
+              showToast(`控制权已被 ${c.owner} 接管`);
+            }
             if (!v.online) {
               metaBadge.textContent = v.sleeping ? '视频: 休眠待机' : '视频: 唤醒中...';
             } else {
@@ -584,6 +773,9 @@
             if (!c.available) hidBadge.textContent = 'HID: 仅预览';
             else if (!c.ready) hidBadge.textContent = 'HID: USB 未就绪';
             else hidBadge.textContent = c.owner ? `HID: ${c.owner}` : 'HID: 就绪 (空闲)';
+            if (myLease > 0 && document.fullscreenElement && !keyLocked) {
+              acquireKeyboardLock(false);
+            }
             updateControlUI();
           } else if (msg.type === 'error') {
             showToast(msg.message);
@@ -602,7 +794,8 @@
 
       const resp = await fetch('/api/v1/webrtc/offer', {
         method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sdp: pc.localDescription.sdp,
           type: pc.localDescription.type,
@@ -611,6 +804,14 @@
           fps: reqFPS
         })
       });
+      if (resp.status === 401) {
+        disconnect(true);
+        setStatus('err', '未登录');
+        login.classList.remove('hidden');
+        if (!silentInit) errMsg.textContent = '登录已失效，请重新登录';
+        userInput.focus();
+        return;
+      }
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}));
         throw new Error(body.message || ('HTTP ' + resp.status));
@@ -621,41 +822,56 @@
       if (ans.target_fps) selFPS.value = String(ans.target_fps);
       await pc.setRemoteDescription({ type: ans.type, sdp: ans.sdp });
       login.classList.add('hidden');
-      sessionStorage.setItem('kvm_token', token);
-      showToast(`已协商 ${ans.codec.toUpperCase()} · ${(ans.bitrate/1e6).toFixed(0)} Mbps · ${ans.target_fps} fps`);
+      if (!silentInit) {
+        showToast(`已协商 ${ans.codec.toUpperCase()} · ${(ans.bitrate/1e6).toFixed(0)} Mbps · ${ans.target_fps} fps`);
+      }
     } catch (e) {
       setStatus('err', '连接失败');
       if (login.classList.contains('hidden')) {
         showToast('协商失败: ' + e.message);
         if (reqCodec === 'h265') {
           selCodec.value = 'auto';
-          sessionStorage.setItem('kvm_codec', 'auto');
+          localStorage.setItem('kvm_codec', 'auto');
         }
-      } else {
+        scheduleReconnect();
+      } else if (!silentInit) {
         errMsg.textContent = e.message;
       }
-      disconnect();
+      disconnect(false);
     }
   }
 
-  $('loginForm').addEventListener('submit', ev => {
+  $('loginForm').addEventListener('submit', async ev => {
     ev.preventDefault();
-    token = tokenInput.value.trim();
-    if (token) connect();
+    errMsg.textContent = '';
+    const username = userInput.value.trim();
+    const password = passInput.value;
+    if (!username || !password) return;
+    try {
+      const resp = await fetch('/api/v1/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        errMsg.textContent = body.message || ('登录失败 (HTTP ' + resp.status + ')');
+        return;
+      }
+      passInput.value = '';
+      connect(false);
+    } catch (e) {
+      errMsg.textContent = '网络错误: ' + e.message;
+    }
   });
 
-  // Auto-connect if token is in URL hash (#token=...) or sessionStorage
-  const m = location.hash.match(/token=([^&]+)/);
-  if (m) {
-    token = decodeURIComponent(m[1]);
+  // Clean up any legacy #token= URL fragments if user opens an old bookmark
+  if (location.hash.includes('token=')) {
     history.replaceState(null, '', location.pathname);
-  } else {
-    token = sessionStorage.getItem('kvm_token') || '';
   }
-  if (token) {
-    tokenInput.value = token;
-    connect();
-  }
+  // Auto-connect using existing HttpOnly session cookie; falls back to login modal on 401
+  connect(true);
 })();
 </script>
 </body>

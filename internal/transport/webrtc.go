@@ -49,11 +49,12 @@ type peerSession struct {
 	pc        *webrtc.PeerConnection
 	track     *webrtc.TrackLocalStaticSample
 
-	mu     sync.Mutex
-	dc     *webrtc.DataChannel
-	lease  kvm.Lease
-	closed bool
-	stopCh chan struct{}
+	mu        sync.Mutex
+	dc        *webrtc.DataChannel
+	lease     kvm.Lease
+	discTimer *time.Timer
+	closed    bool
+	stopCh    chan struct{}
 }
 
 func (p *peerSession) clearLease() {
@@ -75,6 +76,10 @@ func (p *peerSession) close() {
 	p.closed = true
 	lease := p.lease
 	p.lease = 0
+	if p.discTimer != nil {
+		p.discTimer.Stop()
+		p.discTimer = nil
+	}
 	close(p.stopCh)
 	pc := p.pc
 	p.mu.Unlock()
@@ -174,6 +179,16 @@ func (p *peerSession) handleDCMessage(raw []byte) {
 		}
 		auditLog(p.server.logger, p.principal, p.role, "release", fmt.Sprintf("force=%t", msg.Force), nil)
 		p.pushState()
+
+	case "clear_inputs":
+		p.mu.Lock()
+		lease := p.lease
+		p.mu.Unlock()
+		if lease != 0 {
+			if err := ctrl.ClearInputs(lease); err != nil {
+				p.onInputError(lease, err)
+			}
+		}
 
 	case "heartbeat":
 		p.mu.Lock()
@@ -486,6 +501,22 @@ func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request, role 
 					case <-peer.stopCh:
 						return
 					case <-tick.C:
+						// Keep the control lease alive while this WebRTC DataChannel
+						// remains open and connected so background tab timer throttling
+						// or brief WAN jitter never revokes user control.
+						if s.cfg.Control != nil && dc.ReadyState() == webrtc.DataChannelStateOpen &&
+							pc.ConnectionState() == webrtc.PeerConnectionStateConnected {
+							peer.mu.Lock()
+							lease := peer.lease
+							peer.mu.Unlock()
+							if lease != 0 && !s.cfg.Control.Heartbeat(lease) {
+								peer.mu.Lock()
+								if peer.lease == lease {
+									peer.lease = 0
+								}
+								peer.mu.Unlock()
+							}
+						}
 						peer.pushState()
 					}
 				}
@@ -502,8 +533,28 @@ func (s *Server) handleWebRTCOffer(w http.ResponseWriter, r *http.Request, role 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
+			peer.mu.Lock()
+			if peer.discTimer != nil {
+				peer.discTimer.Stop()
+				peer.discTimer = nil
+			}
+			peer.mu.Unlock()
 			s.RequestIDR()
-		case webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+		case webrtc.PeerConnectionStateDisconnected:
+			// Transient ICE disconnection: release any held keys safely without
+			// revoking the lease, and allow a 20s recovery window before teardown.
+			peer.mu.Lock()
+			lease := peer.lease
+			if !peer.closed && peer.discTimer == nil {
+				peer.discTimer = time.AfterFunc(20*time.Second, func() {
+					s.removePeer(peerID)
+				})
+			}
+			peer.mu.Unlock()
+			if lease != 0 && s.cfg.Control != nil {
+				_ = s.cfg.Control.ClearInputs(lease)
+			}
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			s.removePeer(peerID)
 		}
 	})

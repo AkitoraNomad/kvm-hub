@@ -30,6 +30,7 @@ type command struct {
 type Session struct {
 	dev               hid.Device
 	mu                sync.Mutex
+	ttl               time.Duration
 	state             State
 	queue             []command
 	expiry            time.Time
@@ -42,9 +43,36 @@ type Session struct {
 const ttl = 1200 * time.Millisecond
 
 func NewSession(d hid.Device) *Session {
-	s := &Session{dev: d, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	s := &Session{dev: d, ttl: ttl, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	go s.run()
 	return s
+}
+
+// SetTTL configures the lease inactivity timeout (used by networked nodes to
+// tolerate WAN/Wi-Fi jitter and background browser tab timer throttling).
+func (s *Session) SetTTL(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.ttl = d
+	if s.state.Lease != 0 {
+		s.expiry = time.Now().Add(d)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) leaseTTL() time.Duration {
+	if s.ttl > 0 {
+		return s.ttl
+	}
+	return ttl
+}
+
+// ClearInputs releases any currently held keys/buttons on the target without
+// revoking the active control lease.
+func (s *Session) ClearInputs(id Lease) error {
+	return s.Send(id, "RELEASE")
 }
 
 func (s *Session) State() State { s.mu.Lock(); defer s.mu.Unlock(); return s.state }
@@ -57,7 +85,7 @@ func (s *Session) Acquire(owner string) (Lease, error) {
 	s.next++
 	s.state.Owner, s.state.Lease = owner, s.next
 	s.state.Err = nil
-	s.expiry = time.Now().Add(ttl)
+	s.expiry = time.Now().Add(s.leaseTTL())
 	return s.next, nil
 }
 
@@ -71,7 +99,7 @@ func (s *Session) Heartbeat(id Lease) bool {
 	if !s.alive(id) {
 		return false
 	}
-	s.expiry = time.Now().Add(ttl)
+	s.expiry = time.Now().Add(s.leaseTTL())
 	return true
 }
 

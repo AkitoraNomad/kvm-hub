@@ -493,3 +493,104 @@ func TestLumaGridDeadband(t *testing.T) {
 		t.Fatal("strong cursor change must trigger immediately")
 	}
 }
+
+func TestPasswordLoginCookieBasicAuthAndClearInputs(t *testing.T) {
+	feed := &capture.Feed{Open: func(capture.Config) (capture.Source, error) {
+		return &fakeSource{w: 160, h: 120}, nil
+	}}
+	mh := &mockHID{}
+	ctrl := local.NewControl(feed, mh)
+	ctrl.SetTTL(5 * time.Second)
+	defer ctrl.Close()
+
+	srv, err := NewServer(ServerConfig{
+		Video:   feed,
+		Control: ctrl,
+		Auth: AuthConfig{
+			Username: "akitora",
+			Password: "akitora",
+		},
+		Logger: log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Wrong password -> 401
+	resp, err := http.Post(ts.URL+"/api/v1/login", "application/json", bytes.NewReader([]byte(`{"username":"akitora","password":"wrong"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong password status = %d, want 401", resp.StatusCode)
+	}
+
+	// 2. Correct username/password -> 200 + session cookie
+	resp, err = http.Post(ts.URL+"/api/v1/login", "application/json", bytes.NewReader([]byte(`{"username":"akitora","password":"akitora"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := resp.Cookies()
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(cookies) == 0 {
+		t.Fatalf("login status=%d cookies=%v", resp.StatusCode, cookies)
+	}
+
+	// 3. Session cookie authenticates /api/v1/status
+	req, _ := http.NewRequest("GET", ts.URL+"/api/v1/status", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cookie status = %d, want 200", resp.StatusCode)
+	}
+
+	// 4. HTTP Basic Auth also works
+	req, _ = http.NewRequest("GET", ts.URL+"/api/v1/status", nil)
+	req.SetBasicAuth("akitora", "akitora")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("basic auth status = %d, want 200", resp.StatusCode)
+	}
+
+	// 5. ClearInputs releases held button WITHOUT revoking active lease
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !ctrl.State().Ready {
+		time.Sleep(20 * time.Millisecond)
+	}
+	lease, err := ctrl.Acquire("web/p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.Button(lease, 0, true, 1000, 1000); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if err := ctrl.ClearInputs(lease); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	mh.mu.Lock()
+	held := mh.held
+	mh.mu.Unlock()
+	if held {
+		t.Fatal("expected ClearInputs to release held button")
+	}
+	if ctrl.State().Lease != lease {
+		t.Fatalf("expected lease %d preserved after ClearInputs, got %d", lease, ctrl.State().Lease)
+	}
+}
